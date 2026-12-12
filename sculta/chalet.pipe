@@ -1,0 +1,7 @@
+base = box(8,6,3.2) | move(0,0,1.6) | mat("wood", color=(0.42,0.26,0.14), roughness=0.85)
+roof = extrude2d([(-4.8,0),(4.8,0),(0,2.6)], z0=0, z1=7) | rot(90,0,0) | move(0,3.5,3.2) | mat("roof", color=(0.25,0.16,0.10), roughness=0.9)
+snowroof = extrude2d([(-4.9,0.15),(4.9,0.15),(0,2.75)], z0=0, z1=7.1) | rot(90,0,0) | move(0,3.55,3.35) | mat("snow", color=(0.95,0.97,1.0), roughness=0.6)
+win1 = box(1.1,0.15,1.1) | move(-2.4,-3.05,1.9) | mat("win", color=(1.0,0.75,0.3), emissive=(1.0,0.6,0.2))
+win2 = box(1.1,0.15,1.1) | move(2.4,-3.05,1.9) | mat("win2", color=(1.0,0.75,0.3), emissive=(1.0,0.6,0.2))
+door = box(1.2,0.15,2.2) | move(0,-3.05,1.1) | mat("door", color=(0.2,0.12,0.07))
+chimney = box(0.7,0.7,1.6) | move(2.6,0,5.6) | mat("stone", color=(0.45,0.45,0.48), roughness=0.95)

@@ -61,8 +61,12 @@ class AudioEngine {
     const g = active && grounded ? 0.05 + 0.34 * Math.min(1, sp) : 0;
     this.ski.gain.gain.setTargetAtTime(g * (ice ? 0.6 : 1) * (1 + cv * 0.3), t, 0.06);
     this.ski.filt.frequency.setTargetAtTime((ice ? 2600 : 800) + 2300 * sp + cv * 300, t, 0.08);
-    this.wind.gain.gain.setTargetAtTime(active ? 0.02 + 0.3 * sp * sp + (boosting ? 0.14 : 0) : 0, t, 0.1);
-    this.wind.filt.frequency.setTargetAtTime(250 + 2150 * sp, t, 0.1);
+    // Wind carries speed feel: quadratic with speed, louder in the air (ski loop
+    // is silent then), and boosting opens the filter so it reads as a rush.
+    const air = active && !grounded ? 0.07 * Math.min(1, sp) : 0;
+    this.wind.gain.gain.setTargetAtTime(active ? 0.015 + 0.3 * sp * sp + air + (boosting ? 0.15 : 0) : 0, t, boosting ? 0.05 : 0.1);
+    this.wind.filt.frequency.setTargetAtTime(250 + 2150 * sp + (boosting ? 650 : 0) + (grounded ? 0 : 250 * sp), t, boosting ? 0.05 : 0.1);
+    this.wind.filt.Q.setTargetAtTime(boosting ? 1.1 : 0.7, t, 0.1);
   }
   silenceLoops() { this.updateSki(0, false, false, false, false); }
 
@@ -97,19 +101,19 @@ class AudioEngine {
       case 'deny': this.tone(160, 120, 0.2, 'sawtooth', 0.18); break;
       case 'buy': [880, 1175, 1568].forEach((f, i) => this.tone(f, f, 0.12, 'sine', 0.22, i * 0.07)); break;
       case 'equip': this.tone(600, 900, 0.1, 'triangle', 0.22); break;
-      case 'beep': this.tone(520, 520, 0.16, 'square', 0.18); break;
+      case 'beep': this.tone(520, 520, 0.16, 'square', 0.18); this.tone(1040, 1040, 0.12, 'sine', 0.08); break;
       case 'go': this.tone(1040, 1040, 0.5, 'square', 0.2); this.tone(1560, 1560, 0.5, 'triangle', 0.15); break;
       case 'jump': this.noise(0.22, 600, 2400, 'bandpass', 0.22, 0, 1.5); this.tone(260, 520, 0.14, 'triangle', 0.12); break;
       case 'boostjump': this.noise(0.3, 500, 4000, 'bandpass', 0.3, 0, 1.5); this.tone(260, 780, 0.2, 'triangle', 0.16); this.noise(0.5, 400, 5000, 'highpass', 0.25, 0.05); break;
-      case 'land': { const s = clamp(v / 12, 0.2, 1); this.noise(0.18, 900, 160, 'lowpass', 0.45 * s); this.tone(110, 50, 0.18, 'sine', 0.45 * s); break; }
-      case 'hardland': this.noise(0.3, 1000, 120, 'lowpass', 0.5); this.tone(90, 40, 0.3, 'sine', 0.5); break;
-      case 'hit': this.noise(0.18, 1400, 200, 'bandpass', 0.4, 0, 0.8); this.tone(150, 60, 0.2, 'square', 0.22); break;
+      case 'land': { const s = clamp(v / 12, 0.2, 1); this.noise(0.18, 900, 160, 'lowpass', 0.45 * s); this.tone(110, 50, 0.18, 'sine', 0.45 * s); this.noise(0.14, 3200, 900, 'bandpass', 0.16 * s, 0, 0.7); break; }
+      case 'hardland': this.noise(0.3, 1000, 120, 'lowpass', 0.5); this.tone(90, 40, 0.3, 'sine', 0.5); this.noise(0.22, 2800, 500, 'bandpass', 0.22, 0.02, 0.7); this.tone(65, 32, 0.22, 'sine', 0.3, 0.07); break;
+      case 'hit': { const s = clamp(v, 0.15, 1); this.noise(0.18, 1400, 200, 'bandpass', 0.4 * s, 0, 0.8); this.tone(150, 60, 0.2, 'square', 0.22 * s); break; }
       case 'bump': this.noise(0.1, 900, 300, 'lowpass', 0.3); this.tone(180, 90, 0.1, 'triangle', 0.2); break;
       case 'bush': this.noise(0.25, 2600, 900, 'highpass', 0.2); break;
       case 'barrier': this.noise(0.22, 1800, 400, 'bandpass', 0.35); this.tone(120, 70, 0.15, 'triangle', 0.25); break;
-      case 'crash': this.noise(0.6, 1800, 100, 'lowpass', 0.6); this.tone(130, 40, 0.5, 'sawtooth', 0.3); this.tone(70, 35, 0.6, 'sine', 0.4, 0.05); break;
+      case 'crash': this.noise(0.6, 1800, 100, 'lowpass', 0.6); this.tone(130, 40, 0.5, 'sawtooth', 0.3); this.tone(70, 35, 0.6, 'sine', 0.4, 0.05); this.noise(0.45, 3600, 700, 'bandpass', 0.2, 0.04, 0.6); this.noise(0.3, 900, 180, 'lowpass', 0.28, 0.16); break;
       case 'coin': this.tone(1318, 1318, 0.07, 'sine', 0.2); this.tone(1760, 1760, 0.14, 'sine', 0.2, 0.06); break;
-      case 'boost': this.noise(0.6, 400, 5000, 'highpass', 0.3); this.tone(180, 700, 0.5, 'sawtooth', 0.14); break;
+      case 'boost': this.noise(0.6, 400, 5000, 'highpass', 0.3); this.tone(180, 700, 0.5, 'sawtooth', 0.14); this.noise(0.55, 500, 3400, 'bandpass', 0.18, 0.03, 1.2); break;
       case 'pad': this.noise(0.45, 600, 6000, 'highpass', 0.3); this.tone(300, 900, 0.4, 'sawtooth', 0.18); this.tone(450, 1350, 0.4, 'triangle', 0.14); break;
       case 'trick': [988, 1319, 1760, 2093].forEach((f, i) => this.tone(f, f, 0.1, 'sine', 0.18, i * 0.05)); break;
       case 'recover': this.tone(400, 700, 0.15, 'triangle', 0.15); break;

@@ -8,6 +8,39 @@ export type PoseMode = 'idle' | 'ski' | 'tuck' | 'air' | 'crash' | 'celebrate' |
 export interface Pose { mode: PoseMode; lean: number; speed01: number; crashP: number; t: number; squash: number; spin: number; boosted?: boolean; airTime?: number }
 
 const lam = (c: number) => new THREE.MeshLambertMaterial({ color: c });
+
+/** Shared procedural fabric weave used as a bump map on cloth surfaces.
+ *  Module-level cached, never disposed (same rule as face textures). */
+let fabricBumpTex: THREE.CanvasTexture | null = null;
+function fabricBump(): THREE.CanvasTexture {
+  if (fabricBumpTex) return fabricBumpTex;
+  const c = document.createElement('canvas'); c.width = 64; c.height = 64;
+  const g = c.getContext('2d')!;
+  g.fillStyle = '#808080'; g.fillRect(0, 0, 64, 64);
+  for (let y = 0; y < 64; y += 2) for (let x = 0; x < 64; x += 2) {
+    const v = 104 + ((x + y) % 4 === 0 ? 44 : 0) + ((x * 7 + y * 13) % 17);
+    g.fillStyle = `rgb(${v},${v},${v})`; g.fillRect(x, y, 2, 2);
+  }
+  const t = new THREE.CanvasTexture(c);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(3, 3);
+  fabricBumpTex = t; return t;
+}
+
+/** Warm golden fresnel rim injected into a Standard/Physical material, so
+ *  silhouettes catch sunset edge light (reference look) even where the
+ *  scene rim light misses. One shared program per strength value. */
+function warmRim<T extends THREE.MeshStandardMaterial>(m: T, strength = 0.15): T {
+  m.onBeforeCompile = (shader) => {
+    shader.fragmentShader = shader.fragmentShader.replace(
+      '#include <emissivemap_fragment>',
+      `#include <emissivemap_fragment>
+       { float rimF = pow(1.0 - saturate(dot(normalize(normal), normalize(vViewPosition))), 3.0);
+         totalEmissiveRadiance += vec3(1.0, 0.60, 0.30) * rimF * ${strength.toFixed(3)}; }`,
+    );
+  };
+  m.customProgramCacheKey = () => 'warm-rim-' + strength.toFixed(3);
+  return m;
+}
 const cyl = (r0: number, r1: number, h: number, seg = 8) => new THREE.CylinderGeometry(r0, r1, h, seg);
 
 /** Deterministic RNG so rebuilt hair (messy/curly) looks identical every time. */
@@ -125,6 +158,11 @@ function skiTexture(color: number, kind: string): THREE.CanvasTexture {
   g.fillStyle = '#' + col.getHexString(); g.fillRect(0, 0, 64, 256);
   const lum = col.r * 0.3 + col.g * 0.59 + col.b * 0.11;
   const acc = lum > 0.6 ? '#1a1c24' : '#ffffff';
+  // lengthwise sheen: darker tail, brighter forebody; dark edge rails
+  const grad = g.createLinearGradient(0, 0, 0, 256);
+  grad.addColorStop(0, 'rgba(255,255,255,0.20)'); grad.addColorStop(0.55, 'rgba(255,255,255,0)');
+  grad.addColorStop(1, 'rgba(0,0,0,0.22)'); g.fillStyle = grad; g.fillRect(0, 0, 64, 256);
+  g.fillStyle = 'rgba(10,12,18,0.55)'; g.fillRect(0, 0, 4, 256); g.fillRect(60, 0, 4, 256);
   g.fillStyle = acc; g.strokeStyle = acc;
   switch (kind) {
     case 'stripes': g.fillRect(18, 0, 8, 256); g.fillRect(38, 0, 8, 256); break;
@@ -134,6 +172,14 @@ function skiTexture(color: number, kind: string): THREE.CanvasTexture {
     case 'stars': for (let i = 0; i < 24; i++) { g.beginPath(); g.arc((i * 37) % 64, (i * 53) % 256, 2 + (i % 3), 0, 6.3); g.fill(); } break;
     case 'camo': for (let i = 0; i < 18; i++) { g.fillStyle = i % 2 ? 'rgba(0,0,0,0.28)' : 'rgba(255,255,255,0.4)'; g.beginPath(); g.ellipse((i * 41) % 64, (i * 67) % 256, 14, 22, i, 0, 6.3); g.fill(); } break;
   }
+  // design furniture over every kind: centre pinstripe, tip diamond,
+  // dark binding zone mid-ski and a diagonal gloss streak
+  g.globalAlpha = 0.5; g.fillStyle = acc; g.fillRect(30, 0, 4, 256); g.globalAlpha = 1;
+  g.save(); g.translate(32, 30); g.rotate(Math.PI / 4); g.fillRect(-8, -8, 16, 16); g.restore();
+  g.fillStyle = 'rgba(12,14,20,0.72)'; g.fillRect(8, 104, 48, 52);
+  g.strokeStyle = acc; g.lineWidth = 2; g.strokeRect(10, 106, 44, 48);
+  g.fillStyle = 'rgba(255,255,255,0.16)';
+  g.beginPath(); g.moveTo(6, 256); g.lineTo(30, 60); g.lineTo(42, 60); g.lineTo(24, 256); g.closePath(); g.fill();
   const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
   return t;
 }
@@ -155,8 +201,49 @@ function jacketTexture(jacket: number, accent: number): THREE.CanvasTexture {
   // chest logo block
   g.fillStyle = accCss; g.fillRect(84, 26, 22, 14);
   g.fillStyle = 'rgba(0,0,0,0.35)'; g.fillRect(88, 30, 14, 6);
+  // quilted shell bands + darker side panels (wrap shading baked in)
+  g.fillStyle = 'rgba(0,0,0,0.10)';
+  for (const y of [34, 58, 82]) g.fillRect(0, y, 128, 3);
+  g.fillStyle = 'rgba(255,255,255,0.10)';
+  for (const y of [37, 61, 85]) g.fillRect(0, y, 128, 2);
+  const side = g.createLinearGradient(0, 0, 128, 0);
+  side.addColorStop(0, 'rgba(0,0,0,0.26)'); side.addColorStop(0.28, 'rgba(0,0,0,0)');
+  side.addColorStop(0.72, 'rgba(0,0,0,0)'); side.addColorStop(1, 'rgba(0,0,0,0.26)');
+  g.fillStyle = side; g.fillRect(0, 0, 128, 128);
+  // reflective chest stripe + fabric speckle
+  g.fillStyle = 'rgba(255,255,255,0.55)'; g.fillRect(0, 46, 128, 3);
+  const r = rng(0xfab12c);
+  for (let i = 0; i < 260; i++) {
+    g.fillStyle = r() > 0.5 ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.06)';
+    g.fillRect(r() * 128, r() * 128, 1.6, 1.6);
+  }
   // cuff bands
   g.fillStyle = 'rgba(0,0,0,0.18)'; g.fillRect(0, 100, 128, 6);
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+
+function pantsTexture(color: number, accent: number): THREE.CanvasTexture {
+  const c = document.createElement('canvas'); c.width = 128; c.height = 128;
+  const g = c.getContext('2d')!;
+  g.fillStyle = '#' + new THREE.Color(color).getHexString(); g.fillRect(0, 0, 128, 128);
+  const side = g.createLinearGradient(0, 0, 128, 0);
+  side.addColorStop(0, 'rgba(0,0,0,0.30)'); side.addColorStop(0.3, 'rgba(0,0,0,0)');
+  side.addColorStop(0.7, 'rgba(0,0,0,0)'); side.addColorStop(1, 'rgba(0,0,0,0.30)');
+  g.fillStyle = side; g.fillRect(0, 0, 128, 128);
+  // accent side stripe, stitched seams, knee scuff band, reflective hem line
+  g.fillStyle = '#' + new THREE.Color(accent).getHexString(); g.fillRect(2, 0, 5, 128); g.fillRect(121, 0, 5, 128);
+  g.strokeStyle = 'rgba(255,255,255,0.30)'; g.lineWidth = 2; g.setLineDash([4, 4]);
+  g.beginPath(); g.moveTo(16, 0); g.lineTo(16, 128); g.moveTo(112, 0); g.lineTo(112, 128); g.stroke(); g.setLineDash([]);
+  g.fillStyle = 'rgba(0,0,0,0.16)'; g.fillRect(0, 56, 128, 14);
+  g.fillStyle = 'rgba(255,255,255,0.14)'; g.fillRect(0, 54, 128, 2);
+  g.fillStyle = 'rgba(255,255,255,0.5)'; g.fillRect(0, 116, 128, 3);
+  g.fillStyle = 'rgba(0,0,0,0.22)'; g.fillRect(0, 120, 128, 8);
+  const r = rng(0x9a175);
+  for (let i = 0; i < 200; i++) {
+    g.fillStyle = r() > 0.5 ? 'rgba(255,255,255,0.045)' : 'rgba(0,0,0,0.06)';
+    g.fillRect(r() * 128, r() * 128, 1.6, 1.6);
+  }
   const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
   return t;
 }
@@ -180,7 +267,7 @@ export class SkierModel {
   private hairRest: THREE.Group | null = null;
   private hairPivots: THREE.Group[] = [];
   // animated state
-  private st = { crouch: 0.3, pitch: 0.3, armUp: -0.5, armOut: 0.2, elbow: 1, roll: 0, bob: 0 };
+  private st = { crouch: 0.3, pitch: 0.3, armUp: -0.5, armOut: 0.2, elbow: 1, roll: 0, bob: 0, split: 0, pole: -0.7 };
   private tumbleX = 0;
 
   constructor(look: Look = DEFAULT_LOOK, build: CharacterBuild = { height: 1, bulk: 1 }, char?: CharacterVisuals) {
@@ -204,6 +291,19 @@ export class SkierModel {
     this.disposables.forEach((d) => d.dispose()); this.disposables = [];
   }
   private mat(c: number) { const m = lam(c); this.disposables.push(m); return m; }
+  /** PBR material for hero surfaces (jacket/skin/boots/skis/lens); small
+   *  accessories stay Lambert via mat() to keep per-racer cost modest. */
+  private matStd(c: number, roughness: number, metalness = 0, rim = 0.14, fabric = false) {
+    // Lift near-black colours slightly toward warm grey so dark kit still
+    // separates from shadow and picks up the golden rim (identity kept).
+    const col = new THREE.Color(c);
+    const lum = col.r * 0.3 + col.g * 0.59 + col.b * 0.11;
+    if (lum < 0.16) col.lerp(new THREE.Color(0x9a7a5f), (0.16 - lum) * 0.55);
+    const m = new THREE.MeshStandardMaterial({ color: col, roughness, metalness });
+    if (fabric) { m.bumpMap = fabricBump(); m.bumpScale = 0.02; }
+    warmRim(m, rim);
+    this.disposables.push(m); return m;
+  }
   private geo<T extends THREE.BufferGeometry>(g: T): T { this.disposables.push(g); return g; }
   private mesh(g: THREE.BufferGeometry, m: THREE.Material, parent: THREE.Object3D, x = 0, y = 0, z = 0) {
     const me = new THREE.Mesh(this.geo(g), m); me.position.set(x, y, z); me.castShadow = true; parent.add(me); return me;
@@ -249,62 +349,101 @@ export class SkierModel {
     const faceVar: FaceVariant = ch?.face ?? 'soft';
     const hairCol = ch?.hairColor ?? hr.color ?? 0x2a1c12;
 
-    const jacket = this.mat(jk.jacket), pants = this.mat(pt.color), accent = this.mat(jk.accent);
-    const skin = this.mat(skinCol), bootM = this.mat(bt.color), gloveM = this.mat(gl.color);
+    const jacket = this.matStd(jk.jacket, 0.68, 0, 0.20, true), accent = this.matStd(jk.accent, 0.55, 0, 0.16, true);
+    const skin = this.matStd(skinCol, 0.58, 0, 0.12), bootM = this.matStd(bt.color, 0.34, 0.08, 0.18), gloveM = this.matStd(gl.color, 0.78, 0, 0.16, true);
     const tex = skiTexture(col, design); this.disposables.push(tex);
-    const skiTop = new THREE.MeshLambertMaterial({ map: tex }); this.disposables.push(skiTop);
-    const skiBase = this.mat(new THREE.Color(col).multiplyScalar(0.75).getHex());
-    const poleM = this.mat(0x8a929e);
+    const skiTop = warmRim(new THREE.MeshStandardMaterial({ map: tex, roughness: 0.22, metalness: 0.08 }), 0.20); this.disposables.push(skiTop);
+    const skiBase = this.matStd(new THREE.Color(col).multiplyScalar(0.7).getHex(), 0.45, 0.1);
+    const poleM = this.matStd(0x9aa4b2, 0.32, 0.85);
+    const darkM = this.matStd(0x1c1f26, 0.55, 0.1);
 
-    // skis
+    const pantsTex = pantsTexture(pt.color, jk.accent); this.disposables.push(pantsTex);
+    const pants = warmRim(new THREE.MeshStandardMaterial({ map: pantsTex, roughness: 0.82, bumpMap: fabricBump(), bumpScale: 0.02 }), 0.17);
+    this.disposables.push(pants);
+    // skis (stance ±0.15 matches thigh x below so boots sit centred on skis)
     const len = ski.len, w = ski.w;
-    for (const sx of [-0.17, 0.17]) {
+    for (const sx of [-0.15, 0.15]) {
       const g = new THREE.Group(); g.position.set(sx, 0.03, -0.12);
       const body = this.mesh(new THREE.BoxGeometry(w, 0.035, len), [skiBase, skiBase, skiTop, skiBase, skiBase, skiBase] as any, g);
-      body.castShadow = true;
+      body.castShadow = true; body.receiveShadow = true; // boot shadow grounds the contact
       const tip = this.mesh(new THREE.BoxGeometry(w, 0.03, 0.3), skiTop, g, 0, 0.05, -len / 2 - 0.1); tip.rotation.x = 0.4;
+      const tail = this.mesh(new THREE.BoxGeometry(w, 0.028, 0.16), skiTop, g, 0, 0.028, len / 2 + 0.05); tail.rotation.x = -0.28;
+      // binding plate + toe/heel blocks under the boot (boot centre z=-0.06 => local +0.06)
+      this.mesh(new THREE.BoxGeometry(w * 0.82, 0.018, 0.42), darkM, g, 0, 0.027, 0.06);
+      this.mesh(new THREE.BoxGeometry(0.09, 0.055, 0.09), darkM, g, 0, 0.05, -0.13);
+      this.mesh(new THREE.BoxGeometry(0.09, 0.065, 0.08), accent, g, 0, 0.055, 0.24);
       this.skis.add(g);
     }
     this.rig.add(this.skis);
 
     // hips / legs
     this.rig.add(this.hips);
-    for (const sx of [-0.17, 0.17]) {
-      const thigh = new THREE.Group(); thigh.position.set(sx * 0.75, 0, 0); this.hips.add(thigh);
-      this.mesh(cyl(0.085 * wide, 0.07 * wide, legSeg), pants, thigh, 0, -legSeg / 2, 0);
+    const pantsDark = this.matStd(new THREE.Color(pt.color).multiplyScalar(0.78).getHex(), 0.85, 0, 0.14, true);
+    for (const sx of [-0.15, 0.15]) {
+      const thigh = new THREE.Group(); thigh.position.set(sx, 0, 0); this.hips.add(thigh);
+      this.mesh(cyl(0.098 * wide, 0.078 * wide, legSeg, 10), pants, thigh, 0, -legSeg / 2, 0);
       const knee = new THREE.Group(); knee.position.y = -legSeg; thigh.add(knee);
-      this.mesh(cyl(0.07 * wide, 0.06 * wide, legSeg), pants, knee, 0, -legSeg / 2, 0);
-      const boot = this.mesh(new THREE.BoxGeometry(0.15, 0.19, 0.38), bootM, knee, 0, -0.53 * h, -0.06);
+      const kneeBall = this.meshShared(sharedGeo('knee', () => new THREE.SphereGeometry(0.08, 10, 8)), pantsDark, knee, 0, 0, -0.014);
+      kneeBall.scale.set(wide, 0.9, 0.95);
+      this.mesh(cyl(0.076 * wide, 0.064 * wide, legSeg, 10), pants, knee, 0, -legSeg / 2, 0);
+      // pants cuff gripping the boot shaft
+      this.mesh(cyl(0.072 * wide, 0.078 * wide, 0.1, 10), pantsDark, knee, 0, -legSeg + 0.1 * h, 0);
+      const boot = this.mesh(new THREE.BoxGeometry(0.16, 0.19, 0.39), bootM, knee, 0, -0.53 * h, -0.06);
       boot.scale.x = bulk;
+      // boot detail as children so pose rotation carries them: sole, toe cap,
+      // forward-leaning shin cuff and two buckle straps in the jacket accent.
+      this.mesh(new THREE.BoxGeometry(0.16, 0.028, 0.4), darkM, boot, 0, -0.088, 0); // sole bottom ≈ ski top
+      const toe = this.meshShared(sharedGeo('bootToe', () => new THREE.SphereGeometry(0.075, 10, 8)), bootM, boot, 0, -0.045, -0.19);
+      toe.scale.set(1, 0.72, 0.9);
+      const cuff = this.mesh(new THREE.BoxGeometry(0.16, 0.17, 0.2), bootM, boot, 0, 0.12, 0.045);
+      cuff.rotation.x = 0.18;
+      for (const by of [0.02, 0.13]) {
+        this.mesh(new THREE.BoxGeometry(0.175, 0.028, 0.21), accent, boot, 0, by, by > 0.1 ? 0.045 : -0.02);
+        this.mesh(new THREE.BoxGeometry(0.05, 0.036, 0.03), poleM, boot, 0.085, by, by > 0.1 ? 0.02 : -0.05); // metal buckle clasp
+      }
+      this.mesh(new THREE.BoxGeometry(0.15, 0.05, 0.09), darkM, boot, 0, -0.07, 0.16); // heel block
+      const shinStripe = this.mesh(new THREE.BoxGeometry(0.045, 0.15, 0.012), accent, boot, 0, 0.12, -0.062);
+      shinStripe.rotation.x = 0.18;
+      const pull = this.mesh(new THREE.TorusGeometry(0.032, 0.009, 4, 10), accent, boot, 0, 0.2, 0.15);
+      pull.rotation.x = 0.5;
       this.legs.push({ thigh, knee, boot });
     }
     // torso (tapered, textured jacket)
     this.hips.add(this.torso);
-    const hipsBox = this.mesh(new THREE.BoxGeometry(0.36, 0.2, 0.22), pants, this.hips, 0, 0.04, 0);
+    const hipsBox = this.mesh(new THREE.BoxGeometry(0.39, 0.21, 0.24), pants, this.hips, 0, 0.04, 0);
     hipsBox.scale.x = bulk;
     const jacketTex = jacketTexture(jk.jacket, jk.accent); this.disposables.push(jacketTex);
-    const jacketM = new THREE.MeshLambertMaterial({ map: jacketTex }); this.disposables.push(jacketM);
-    const torsoM = this.mesh(cyl(0.21, 0.17, 0.5, 10), jacketM, this.torso, 0, 0.3, 0);
-    torsoM.scale.set(bulk, 1, 0.62 * bulk);
-    this.mesh(new THREE.BoxGeometry(0.36, 0.08, 0.23), accent, this.torso, 0, 0.12, 0);
-    this.mesh(new THREE.BoxGeometry(0.16, 0.34, 0.01), accent, this.torso, 0, 0.35, -0.125);
+    const jacketM = warmRim(new THREE.MeshStandardMaterial({ map: jacketTex, roughness: 0.66, bumpMap: fabricBump(), bumpScale: 0.02 }), 0.21); this.disposables.push(jacketM);
+    const torsoM = this.mesh(cyl(0.235, 0.185, 0.5, 14), jacketM, this.torso, 0, 0.3, 0);
+    torsoM.scale.set(bulk, 1, 0.72 * bulk);
+    torsoM.receiveShadow = true;
+    this.mesh(new THREE.BoxGeometry(0.39, 0.08, 0.26), accent, this.torso, 0, 0.12, 0);
+    this.mesh(new THREE.BoxGeometry(0.16, 0.34, 0.01), accent, this.torso, 0, 0.35, -0.158);
+    // raised collar + shoulder caps so arms grow out of the jacket, not beside it
+    const collar = this.mesh(new THREE.TorusGeometry(0.11, 0.045, 8, 14), jacket, this.torso, 0, 0.555, 0);
+    collar.rotation.x = Math.PI / 2 - 0.18; collar.scale.set(bulk, 0.82, 1);
+    for (const sx of [-1, 1]) {
+      const cap = this.meshShared(sharedGeo('shoulder', () => new THREE.SphereGeometry(0.107, 10, 8)), jacket, this.torso, sx * 0.25 * bulk, 0.5, 0);
+      cap.scale.set(1, 0.92, 0.95);
+    }
     // jacket layering by style
     if (jk.style === 'puffer') {
       for (const y of [0.16, 0.3, 0.44]) {
-        const ring = this.mesh(new THREE.TorusGeometry(0.2, 0.018, 6, 14), jacket, this.torso, 0, y, 0);
-        ring.rotation.x = Math.PI / 2; ring.scale.set(1, 0.62, 1);
+        const ring = this.mesh(new THREE.TorusGeometry(0.22, 0.02, 6, 14), jacket, this.torso, 0, y, 0);
+        ring.rotation.x = Math.PI / 2; ring.scale.set(1, 0.68, 1);
       }
     } else if (jk.style === 'hoodie') {
       const hood = this.mesh(new THREE.TorusGeometry(0.13, 0.05, 6, 12), jacket, this.torso, 0, 0.56, 0.05);
       hood.rotation.x = 0.5;
     } else if (jk.style === 'race') {
       const stripeCol = new THREE.Color(jk.accent).multiplyScalar(0.55).getHex();
-      this.mesh(new THREE.BoxGeometry(0.07, 0.42, 0.015), this.mat(stripeCol), this.torso, 0, 0.3, -0.132);
+      this.mesh(new THREE.BoxGeometry(0.07, 0.42, 0.015), this.mat(stripeCol), this.torso, 0, 0.3, -0.16);
     }
     // head
     this.head.position.set(0, 0.7, 0); this.torso.add(this.head);
-    this.mesh(new THREE.SphereGeometry(0.15, 12, 10), skin, this.head, 0, 0.05, 0);
-    this.mesh(cyl(0.06, 0.07, 0.1), skin, this.torso, 0, 0.58, 0);
+    const skull = this.mesh(new THREE.SphereGeometry(0.15, 16, 12), skin, this.head, 0, 0.05, 0);
+    skull.scale.set(0.94, 1.04, 0.98); // slightly oval head, less ball-like
+    this.mesh(cyl(0.055, 0.068, 0.12, 10), skin, this.torso, 0, 0.58, 0);
     this.buildFace(skin, skinCol, eyeCol, faceVar);
     const helmetStyle = hm.style ?? 'classic';
     if (helmetStyle !== 'none') {
@@ -320,14 +459,30 @@ export class SkierModel {
     this.buildFaceAcc(fa);
     // arms
     for (const sx of [-1, 1]) {
-      const sh = new THREE.Group(); sh.position.set(sx * 0.26 * bulk, 0.5, 0); this.torso.add(sh);
-      this.mesh(cyl(0.065, 0.055, 0.3), jacket, sh, 0, -0.15, 0);
+      const sh = new THREE.Group(); sh.position.set(sx * 0.275 * bulk, 0.5, 0); this.torso.add(sh);
+      this.mesh(cyl(0.076, 0.062, 0.3, 10), jacket, sh, 0, -0.15, 0);
       const el = new THREE.Group(); el.position.y = -0.3; sh.add(el);
-      this.mesh(cyl(0.055, 0.05, 0.3), jacket, el, 0, -0.15, 0);
-      this.mesh(new THREE.SphereGeometry(0.075, 8, 6), gloveM, el, 0, -0.32, 0);
-      const pole = new THREE.Group(); pole.position.set(0, -0.32, 0); el.add(pole);
-      this.mesh(cyl(0.012, 0.012, 1.25, 5), poleM, pole, 0, -0.5, 0);
-      this.mesh(new THREE.TorusGeometry(0.06, 0.01, 4, 8), poleM, pole, 0, -1.05, 0).rotation.x = Math.PI / 2;
+      this.meshShared(sharedGeo('elbow', () => new THREE.SphereGeometry(0.064, 10, 8)), jacket, el, 0, 0, 0);
+      this.mesh(cyl(0.061, 0.052, 0.3, 10), jacket, el, 0, -0.15, 0);
+      // glove cuff + mitten with thumb, gripping the pole
+      this.mesh(cyl(0.064, 0.068, 0.07, 10), accent, el, 0, -0.27, 0);
+      const mitt = this.meshShared(sharedGeo('mitt', () => new THREE.SphereGeometry(0.075, 10, 8)), gloveM, el, 0, -0.35, -0.01);
+      mitt.scale.set(0.9, 1.12, 1);
+      const thumb = this.meshShared(sharedGeo('thumb', () => new THREE.SphereGeometry(0.032, 8, 6)), gloveM, el, -sx * 0.055, -0.33, -0.045);
+      thumb.scale.set(0.8, 1.3, 0.8); thumb.rotation.z = sx * 0.5;
+      // knuckle pad + finger grooves on the mitt front
+      const knuckle = this.mesh(new THREE.BoxGeometry(0.1, 0.045, 0.03), accent, el, 0, -0.31, -0.062);
+      knuckle.rotation.x = 0.35;
+      for (const fx of [-0.032, 0, 0.032]) {
+        const groove = this.mesh(new THREE.BoxGeometry(0.008, 0.07, 0.012), darkM, el, fx, -0.39, -0.068);
+        groove.rotation.x = 0.25;
+      }
+      const pole = new THREE.Group(); pole.position.set(0, -0.35, -0.01); el.add(pole);
+      this.mesh(cyl(0.02, 0.02, 0.16, 8), darkM, pole, 0, 0.02, 0); // grip above/through the mitt
+      this.mesh(cyl(0.011, 0.009, 1.25, 6), poleM, pole, 0, -0.55, 0);
+      this.mesh(new THREE.TorusGeometry(0.055, 0.009, 4, 10), darkM, pole, 0, -1.08, 0).rotation.x = Math.PI / 2;
+      const spike = this.mesh(new THREE.ConeGeometry(0.014, 0.07, 6), poleM, pole, 0, -1.2, 0);
+      spike.rotation.x = Math.PI;
       pole.rotation.x = -0.55;
       this.poles.push(pole);
       this.arms.push({ sh, el });
@@ -340,9 +495,10 @@ export class SkierModel {
   /** Face: textured spherical-cap plate + modelled nose, ears, brow ridges. */
   private buildFace(skin: THREE.Material, skinCol: number, eyeCol: number, faceVar: FaceVariant) {
     const tex = faceTexture(skinCol, eyeCol, faceVar); // cached texture: NOT added to disposables
-    const faceM = new THREE.MeshLambertMaterial({ map: tex }); this.disposables.push(faceM);
+    const faceM = warmRim(new THREE.MeshStandardMaterial({ map: tex, roughness: 0.58 }), 0.10); this.disposables.push(faceM);
     // Cap facing -z (phi 3π/2), forehead θ≈1.05 to chin θ≈2.10.
-    this.mesh(new THREE.SphereGeometry(0.152, 14, 8, Math.PI * 1.5 - 0.55, 1.1, 1.05, 1.05), faceM, this.head, 0, 0.05, 0);
+    const plate = this.mesh(new THREE.SphereGeometry(0.152, 14, 8, Math.PI * 1.5 - 0.55, 1.1, 1.05, 1.05), faceM, this.head, 0, 0.05, 0);
+    plate.scale.set(0.94, 1.04, 0.98); // match the oval skull so the plate hugs it
     const nose = this.mesh(new THREE.ConeGeometry(0.022, 0.06, 6), skin, this.head, 0, 0.03, -0.155);
     nose.rotation.x = -Math.PI / 2;
     for (const sx of [-1, 1]) this.meshShared(sharedGeo('ear', () => new THREE.SphereGeometry(0.035, 8, 6)), skin, this.head, sx * 0.148, 0.05, 0);
@@ -464,18 +620,47 @@ export class SkierModel {
    *  'gg_none' renders no frame/lens/strap at all. */
   private buildFacewear(gg: any, gs: any) {
     if (this.look.goggles !== 'gg_none') {
-      const lens = this.mat(gg.lens); (lens as THREE.MeshLambertMaterial).emissive = new THREE.Color(gg.lens).multiplyScalar(0.25);
-      const frame = this.mat(gg.frame);
-      this.mesh(new THREE.BoxGeometry(0.3, 0.1, 0.07), frame, this.head, 0, 0.07, -0.145);
-      this.mesh(new THREE.BoxGeometry(0.28, 0.09, 0.08), lens, this.head, 0, 0.07, -0.15);
-      this.mesh(new THREE.TorusGeometry(0.163, 0.018, 5, 14), frame, this.head, 0, 0.075, 0).rotation.x = Math.PI / 2;
+      const lc = document.createElement('canvas'); lc.width = 128; lc.height = 64;
+      const lg = lc.getContext('2d')!;
+      const base = new THREE.Color(gg.lens);
+      const grad = lg.createLinearGradient(0, 0, 0, 64);
+      grad.addColorStop(0, '#' + base.clone().lerp(new THREE.Color(0xffffff), 0.45).getHexString());
+      grad.addColorStop(0.5, '#' + base.getHexString());
+      grad.addColorStop(1, '#' + base.clone().multiplyScalar(0.45).getHexString());
+      lg.fillStyle = grad; lg.fillRect(0, 0, 128, 64);
+      lg.fillStyle = 'rgba(255,255,255,0.35)';
+      lg.beginPath(); lg.moveTo(18, 64); lg.lineTo(58, 0); lg.lineTo(76, 0); lg.lineTo(40, 64); lg.closePath(); lg.fill();
+      const lensTex = new THREE.CanvasTexture(lc); lensTex.colorSpace = THREE.SRGBColorSpace; this.disposables.push(lensTex);
+      const lens = warmRim(new THREE.MeshPhysicalMaterial({
+        map: lensTex, roughness: 0.06, metalness: 0.25,
+        clearcoat: 1, clearcoatRoughness: 0.08, iridescence: 0.55, iridescenceIOR: 1.3,
+        emissive: base.clone().multiplyScalar(0.14),
+      }), 0.30);
+      this.disposables.push(lens);
+      const frame = this.matStd(gg.frame, 0.5, 0.05);
+      // wraparound shell: centre panel + angled side wings, glossy lens proud of frame
+      this.mesh(new THREE.BoxGeometry(0.26, 0.105, 0.06), frame, this.head, 0, 0.07, -0.14);
+      this.mesh(new THREE.BoxGeometry(0.24, 0.088, 0.065), lens, this.head, 0, 0.068, -0.148);
+      for (const sx of [-1, 1]) {
+        const wing = this.mesh(new THREE.BoxGeometry(0.09, 0.095, 0.05), frame, this.head, sx * 0.155, 0.07, -0.105);
+        wing.rotation.y = sx * 0.65;
+        const wLens = this.mesh(new THREE.BoxGeometry(0.075, 0.08, 0.052), lens, this.head, sx * 0.158, 0.068, -0.108);
+        wLens.rotation.y = sx * 0.65;
+      }
+      this.mesh(new THREE.BoxGeometry(0.2, 0.018, 0.02), frame, this.head, 0, 0.128, -0.155); // top vent bar
+      this.mesh(new THREE.TorusGeometry(0.163, 0.02, 5, 14), frame, this.head, 0, 0.075, 0).rotation.x = Math.PI / 2;
       return;
     }
     if (this.look.glasses !== 'gs_none') {
-      const lens = this.mat(gs.lens); (lens as THREE.MeshLambertMaterial).emissive = new THREE.Color(gs.lens).multiplyScalar(0.2);
-      const frame = this.mat(gs.frame);
-      for (const sx of [-1, 1]) this.mesh(new THREE.BoxGeometry(0.075, 0.06, 0.015), lens, this.head, sx * 0.055, 0.07, -0.155);
-      this.mesh(new THREE.BoxGeometry(0.03, 0.012, 0.015), frame, this.head, 0, 0.075, -0.155);
+      const lens = this.matStd(gs.lens, 0.06, 0.3, 0.26); lens.emissive = new THREE.Color(gs.lens).multiplyScalar(0.18);
+      const frame = this.matStd(gs.frame, 0.45, 0.2);
+      for (const sx of [-1, 1]) {
+        this.mesh(new THREE.BoxGeometry(0.082, 0.066, 0.012), frame, this.head, sx * 0.055, 0.07, -0.15);
+        this.mesh(new THREE.BoxGeometry(0.074, 0.058, 0.016), lens, this.head, sx * 0.055, 0.07, -0.152);
+        const temple = this.mesh(new THREE.BoxGeometry(0.012, 0.012, 0.15), frame, this.head, sx * 0.1, 0.085, -0.08);
+        temple.rotation.y = -sx * 0.12;
+      }
+      this.mesh(new THREE.BoxGeometry(0.03, 0.012, 0.015), frame, this.head, 0, 0.078, -0.155);
     }
   }
 
@@ -496,10 +681,21 @@ export class SkierModel {
   }
 
   private buildHelmet(hm: any) {
-    const hmM = new THREE.MeshStandardMaterial({ color: hm.color, roughness: 0.35, metalness: 0.05 }); this.disposables.push(hmM);
-    const dome = this.mesh(new THREE.SphereGeometry(0.175, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.62), hmM, this.head, 0, 0.07, 0.0);
-    dome.scale.set(1, 1, 1.05);
+    const hmM = warmRim(new THREE.MeshPhysicalMaterial({ color: hm.color, roughness: 0.18, metalness: 0.08, clearcoat: 0.85, clearcoatRoughness: 0.16 }), 0.24); this.disposables.push(hmM);
+    const dome = this.mesh(new THREE.SphereGeometry(0.175, 18, 12, 0, Math.PI * 2, 0, Math.PI * 0.62), hmM, this.head, 0, 0.07, 0.0);
+    dome.scale.set(0.97, 1, 1.06);
     this.mesh(new THREE.BoxGeometry(0.3, 0.025, 0.14), hmM, this.head, 0, 0.16, -0.17); // visor peak
+    // rim band, shell vents and chin strap (all styles; identity accents below unchanged)
+    const rim = this.mesh(new THREE.TorusGeometry(0.168, 0.016, 6, 18), this.matStd(0x22262f, 0.6), this.head, 0, 0.015, 0);
+    rim.rotation.x = Math.PI / 2; rim.scale.set(0.97, 1.06, 1);
+    for (const vx of [-0.07, 0, 0.07]) {
+      const vent = this.mesh(new THREE.BoxGeometry(0.032, 0.012, 0.11), this.matStd(0x22262f, 0.7), this.head, vx, 0.242 - Math.abs(vx) * 0.18, -0.02);
+      vent.rotation.x = -0.25;
+    }
+    for (const sx of [-1, 1]) {
+      const strap = this.mesh(new THREE.BoxGeometry(0.016, 0.13, 0.03), this.matStd(0x22262f, 0.8), this.head, sx * 0.145, -0.045, -0.02);
+      strap.rotation.z = sx * 0.18;
+    }
     switch (hm.style) {
       case 'racer': this.mesh(new THREE.BoxGeometry(0.06, 0.04, 0.34), this.mat(0xe83030), this.head, 0, 0.245, 0); break;
       case 'fin': { const f = this.mesh(new THREE.ConeGeometry(0.1, 0.3, 4), hmM, this.head, 0, 0.36, 0.06); f.scale.set(0.25, 1, 1.4); f.rotation.x = 0.3; break; }
@@ -518,8 +714,33 @@ export class SkierModel {
         this.mesh(new THREE.BoxGeometry(0.07, 0.02, 0.5), m, p, 0, 0, 0.25); this.scarfTail = p; break;
       }
       case 'backpack': {
-        this.mesh(new THREE.BoxGeometry(0.32, 0.4, 0.16), this.mat(ac.color), this.torso, 0, 0.3, 0.2);
-        this.mesh(new THREE.BoxGeometry(0.2, 0.12, 0.05), this.mat(0xffffff), this.torso, 0, 0.2, 0.29); break;
+        const packM = this.matStd(ac.color, 0.78, 0, 0.18, true);
+        const packDark = this.matStd(new THREE.Color(ac.color).multiplyScalar(0.62).getHex(), 0.82, 0, 0.14, true);
+        const strapM = this.matStd(0x22262f, 0.85, 0, 0.12, true);
+        const reflM = this.matStd(0xf2f5f8, 0.35, 0.1, 0.22);
+        // main body + rounded lid + lower front pocket with zip line
+        this.mesh(new THREE.BoxGeometry(0.33, 0.42, 0.17), packM, this.torso, 0, 0.3, 0.21);
+        const lid = this.meshShared(sharedGeo('packLid', () => new THREE.SphereGeometry(0.165, 12, 8)), packDark, this.torso, 0, 0.51, 0.21);
+        lid.scale.set(1, 0.42, 0.52);
+        this.mesh(new THREE.BoxGeometry(0.22, 0.18, 0.055), packDark, this.torso, 0, 0.19, 0.305);
+        this.mesh(new THREE.BoxGeometry(0.2, 0.014, 0.012), reflM, this.torso, 0, 0.265, 0.335); // pocket zip
+        this.mesh(new THREE.BoxGeometry(0.24, 0.03, 0.012), reflM, this.torso, 0, 0.42, 0.3); // reflective band
+        // compression straps down the back face + side pockets
+        for (const sx of [-1, 1]) {
+          this.mesh(new THREE.BoxGeometry(0.045, 0.4, 0.014), strapM, this.torso, sx * 0.1, 0.3, 0.3);
+          this.mesh(new THREE.BoxGeometry(0.05, 0.045, 0.02), reflM, this.torso, sx * 0.1, 0.34, 0.305); // buckle
+          this.mesh(new THREE.BoxGeometry(0.045, 0.16, 0.12), packDark, this.torso, sx * 0.185, 0.2, 0.21);
+          // shoulder strap: over the shoulder and down the chest (reference look)
+          const over = this.mesh(new THREE.BoxGeometry(0.055, 0.02, 0.3), strapM, this.torso, sx * 0.12, 0.545, 0.02);
+          over.rotation.x = 0.12;
+          const chest = this.mesh(new THREE.BoxGeometry(0.055, 0.34, 0.018), strapM, this.torso, sx * 0.12, 0.36, -0.158);
+          chest.rotation.x = -0.06;
+          this.mesh(new THREE.BoxGeometry(0.06, 0.05, 0.02), reflM, this.torso, sx * 0.12, 0.3, -0.168); // chest buckle
+        }
+        // grab handle on top
+        const handle = this.mesh(new THREE.TorusGeometry(0.05, 0.012, 5, 12), strapM, this.torso, 0, 0.575, 0.21);
+        handle.rotation.y = Math.PI / 2;
+        break;
       }
       case 'antenna': {
         this.mesh(cyl(0.01, 0.01, 0.3, 4), this.mat(0x30343e), this.head, 0, 0.35, 0);
@@ -546,34 +767,58 @@ export class SkierModel {
     const wob = Math.sin(p.t * 9) * 0.03;
     switch (p.mode) {
       case 'idle': crouch = 0.14 + Math.sin(p.t * 1.6) * 0.02; pitch = 0.12; armUp = -0.25; armOut = 0.28; elbow = 0.6; break;
-      case 'ski': crouch = 0.34 + 0.22 * sp + p.squash * 0.35 + wob; pitch = 0.3 + 0.4 * sp; armUp = -0.55 - 0.3 * sp; armOut = 0.28; elbow = 1.0 + 0.4 * sp; roll = p.lean; break;
+      case 'ski': { const sq = clamp(p.squash, 0, 1.4); crouch = 0.34 + 0.22 * sp + sq * 0.35 + wob; pitch = 0.3 + 0.4 * sp + sq * 0.14; armUp = -0.55 - 0.3 * sp + sq * 0.2; armOut = 0.28 + sq * 0.3; elbow = 1.0 + 0.4 * sp + sq * 0.25; roll = p.lean; break; }
       case 'tuck': crouch = 0.92 + p.squash * 0.1; pitch = 1.05; armUp = 0.65; armOut = 0.12; elbow = 1.7; roll = p.lean * 0.8; break;
-      case 'air': { const takeoff = p.airTime !== undefined ? Math.max(0, 1 - p.airTime / 0.15) : 0; crouch = (p.boosted ? 0.95 : 0.88) - takeoff * 0.3; pitch = 0.38; armUp = -0.35; armOut = (p.boosted ? 1.35 : 1.15) + Math.sin(p.t * 12) * 0.06; elbow = p.boosted ? 0.15 : 0.3; roll = p.lean * 0.5; break; }
+      case 'air': { const takeoff = p.airTime !== undefined ? Math.max(0, 1 - p.airTime / 0.15) : 0; crouch = (p.boosted ? 0.95 : 0.88) - takeoff * 0.3; pitch = p.boosted ? 0.5 : 0.38; armUp = p.boosted ? -0.05 : -0.35; armOut = (p.boosted ? 1.35 : 1.15) + Math.sin(p.t * 12) * 0.06; elbow = p.boosted ? 0.15 : 0.3; roll = p.lean * 0.5; break; }
       case 'crash': crouch = 0.6 + Math.sin(p.t * 17) * 0.3; pitch = 0.6; armUp = Math.sin(p.t * 15) * 1.4; armOut = 1.0 + Math.sin(p.t * 19) * 0.5; elbow = 0.8 + Math.sin(p.t * 13) * 0.5; break;
       case 'celebrate': crouch = 0.22 + Math.abs(Math.sin(p.t * 6)) * 0.12; pitch = 0.0; armUp = -2.9; armOut = 0.45 + Math.sin(p.t * 8) * 0.15; elbow = 0.25; break;
       case 'lose': crouch = 0.5; pitch = 0.6; armUp = 0.2; armOut = 0.1; elbow = 0.5; break;
     }
     const k = p.mode === 'crash' ? 18 : 12;
-    s.crouch = damp(s.crouch, crouch, k, dt); s.pitch = damp(s.pitch, pitch, k, dt);
-    s.armUp = damp(s.armUp, armUp, k, dt); s.armOut = damp(s.armOut, armOut, k, dt);
+    // Asymmetric rates: absorb fast (crouch/pitch rising = landing impact,
+    // arms flaring), recover slower — springy, not mushy. Still frame-rate
+    // independent exponential damping, no allocations.
+    s.crouch = damp(s.crouch, crouch, crouch > s.crouch ? 20 : 8, dt);
+    s.pitch = damp(s.pitch, pitch, pitch > s.pitch ? 16 : 9, dt);
+    s.armUp = damp(s.armUp, armUp, k, dt);
+    s.armOut = damp(s.armOut, armOut, armOut > s.armOut ? 18 : 9, dt);
     s.elbow = damp(s.elbow, elbow, k, dt); s.roll = damp(s.roll, roll, 10, dt);
+    s.split = damp(s.split, p.mode === 'air' ? (p.boosted ? 0.14 : 0.09) : 0, p.mode === 'air' ? 10 : 14, dt);
 
     // legs: symmetric 2-bone with vertical reach H (leg length parameterised by build height)
     const H = this.legLen - s.crouch * 0.34, a = Math.acos(clamp(H / this.legLen, -1, 1));
     this.hips.position.y = 0.2 + H;
-    for (const l of this.legs) { l.thigh.rotation.x = a; l.knee.rotation.x = -2 * a; l.boot.rotation.x = a; }
+    // air scissor: thighs stagger fore/aft, boots leave the bindings, damp back for landing
+    this.legs.forEach((l, i) => {
+      const sc = (i === 0 ? 1 : -1) * s.split;
+      l.thigh.rotation.x = a + sc; l.knee.rotation.x = -2 * a - sc * 0.6; l.boot.rotation.x = a - sc * 0.4;
+    });
     this.torso.rotation.x = -s.pitch;
+    this.torso.rotation.y = -s.roll * 0.16; // counter-rotate into the carve
+    // landing squash-and-stretch on the torso only (hips/boots stay grounded)
+    const sq = p.mode === 'ski' || p.mode === 'tuck' ? clamp(p.squash, 0, 1.4) : 0;
+    this.torso.scale.set(1 + sq * 0.035, 1 - sq * 0.055, 1 + sq * 0.035);
+    this.torso.position.y = p.mode === 'ski' ? Math.sin(p.t * 9) * 0.008 * sp : 0;
     this.head.rotation.x = s.pitch * 0.75 - 0.15;
+    this.head.rotation.z = s.roll * 0.28; // counter-roll: gaze stays level in a carve
     // idle head-look (extra to the pitch line above)
     if (p.mode === 'idle') this.head.rotation.y = Math.sin(p.t * 0.7) * 0.25;
     else this.head.rotation.y = damp(this.head.rotation.y, 0, 8, dt);
     const sg = [-1, 1];
     this.arms.forEach((ar, i) => {
-      ar.sh.rotation.x = s.armUp; ar.sh.rotation.z = sg[i] * s.armOut;
+      // carve asymmetry: inside arm lifts/opens, outside arm drives down-back
+      const asym = p.mode === 'ski' || p.mode === 'tuck' ? s.roll : 0;
+      ar.sh.rotation.x = s.armUp + sg[i] * asym * 0.22;
+      ar.sh.rotation.z = sg[i] * (s.armOut + asym * 0.1);
       ar.el.rotation.x = -s.elbow * (p.mode === 'celebrate' ? 0.3 : 0.8);
     });
-    const poleBack = p.mode === 'celebrate' ? -0.2 : p.mode === 'tuck' ? -1.0 : -0.7 - 0.2 * sp;
-    for (const pl of this.poles) pl.rotation.x = damp(pl.rotation.x, poleBack, 8, dt);
+    const poleBack = p.mode === 'celebrate' ? -0.2 : p.mode === 'tuck' ? -1.0 : p.mode === 'air' ? -0.35 : -0.7 - 0.2 * sp;
+    s.pole = damp(s.pole, poleBack, 8, dt);
+    this.poles.forEach((pl, i) => {
+      // alternating pole-plant sway while skiing, added after the damp so it never accumulates
+      const sway = p.mode === 'ski' ? Math.sin(p.t * 9 + i * Math.PI) * 0.07 * sp : 0;
+      pl.rotation.x = s.pole + sway;
+    });
 
     // whole-body orientation
     this.lean.rotation.z = -s.roll * 0.55;

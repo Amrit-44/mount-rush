@@ -5,11 +5,12 @@ import { audio } from './audio';
 import { input } from './input';
 import { PlayerOutcome, RaceResult } from './progression';
 import { Settings } from './save';
-import { Sky, Snowfall, Sprays, Trail } from './scenery';
+import { Sky, Snowfall, Sprays, Trail, WindStreaks } from './scenery';
 import { AIDriver, Input, Personality, SkierSim } from './sim';
 import { PoseMode, SkierModel } from './skierModel';
 import { Track } from './track';
 import { QUALITY, World } from './world';
+import { JoltFx } from './joltFx';
 import { clamp, damp, lerp } from './util';
 
 export interface RacerCfg {
@@ -37,7 +38,7 @@ export interface RaceCallbacks { onHud: (h: HudState) => void; onEnd: (r: RaceRe
 interface Racer {
   cfg: RacerCfg; sim: SkierSim; ai: AIDriver | null; model: SkierModel; trail: Trail | null;
   place: number; sprayAcc: number; pitch: number; poseT: number; finishClock: number | null; lastMistakes: number;
-  grid: number; lives: number; cleanDist: number; mult: number; score: number; lastDist: number; nextLifeAt: number; dead: boolean; deadClock: number;
+  grid: number; blob: THREE.Mesh; lives: number; cleanDist: number; mult: number; score: number; lastDist: number; nextLifeAt: number; dead: boolean; deadClock: number;
 }
 
 class CamRig {
@@ -46,22 +47,22 @@ class CamRig {
   update(r: Racer, T: Track, dt: number, sens: number, time: number) {
     const sim = r.sim, v = sim.v;
     const front = r.finishClock !== null && r.finishClock > 1.2 && sim.state === 'finished';
-    const back = front ? -8.5 : 4.2 + v * 0.03;
+    const back = front ? -8.5 : 3.4 + v * 0.018; // closer: skier has target-like presence (camera only)
     const tS = sim.s - back;
     if (!this.init) { this.s = tS; this.d = sim.d * 0.8; this.y = sim.y + 3; this.ls = sim.s + 8; this.ld = sim.d; this.ly = sim.y; this.init = true; }
     this.s = damp(this.s, tS, front ? 2.2 : 10, dt);
     this.d = damp(this.d, sim.d * 0.8, 5, dt);
     const gC = T.groundH(this.s, this.d);
-    const hOff = 2.45 + v * 0.01 + (front ? -0.6 : 0);
+    const hOff = 1.95 + v * 0.006 + (front ? -0.6 : 0); // lower, over-the-shoulder
     const tY = (sim.grounded ? gC : lerp(gC, sim.y, 0.7)) + hOff;
     this.y = damp(this.y, tY, sim.grounded ? 8 : 4, dt);
-    this.y = Math.max(this.y, gC + 1.4);
+    this.y = Math.max(this.y, gC + 1.15);
     const q = T.query(this.s);
     const px = q.x - q.tz * this.d, pz = q.z + q.tx * this.d;
-    this.ls = damp(this.ls, front ? sim.s : sim.s + 9 + v * 0.1, 11, dt);
+    this.ls = damp(this.ls, front ? sim.s : sim.s + 7 + v * 0.06, 11, dt);
     this.ld = damp(this.ld, sim.d * 0.92, 6, dt);
     const gl = T.groundH(this.ls, this.ld);
-    const tLy = front ? sim.y + 1.1 : lerp(gl, sim.y, 0.55) + 1.0;
+    const tLy = front ? sim.y + 1.1 : lerp(gl, sim.y, 0.55) + 0.85;
     this.ly = damp(this.ly, tLy, 8, dt);
     const ql = T.query(this.ls);
     const lx = ql.x - ql.tz * this.ld, lz = ql.z + ql.tx * this.ld;
@@ -69,7 +70,7 @@ class CamRig {
     const sh = this.shake * 0.12;
     this.cam.position.set(px + Math.sin(time * 61) * sh, this.y + Math.sin(time * 53) * sh, pz + Math.cos(time * 47) * sh);
     this.fovPunch = Math.max(0, this.fovPunch - dt * 2);
-    const tFov = 62 + clamp(v / 62, 0, 1.3) * 20 + (sim.boosting || sim.padT > 0 ? 6 : 0) + this.fovPunch * 5;
+    const tFov = 58 + clamp(v / 62, 0, 1.3) * 14 + (sim.boosting || sim.padT > 0 ? 4 : 0) + this.fovPunch * 5; // narrower: less fisheye shrink
     this.fov = damp(this.fov, tFov, 3.5, dt);
     this.cam.fov = this.fov;
     const tRoll = -sim.steerSm * 0.05 * sens * clamp(v / 30, 0.3, 1.1);
@@ -85,14 +86,15 @@ export class Race {
   canvas: HTMLCanvasElement; cfg: RaceConfig; cb: RaceCallbacks;
   renderer: THREE.WebGLRenderer; scene = new THREE.Scene(); track: Track; world: World; sky: Sky;
   sun: THREE.DirectionalLight; sunDir: THREE.Vector3;
-  racers: Racer[] = []; locals: { r: Racer; rig: CamRig; snow: Snowfall; wind: number }[] = [];
-  sprays: Sprays; q = QUALITY.medium;
+  racers: Racer[] = []; locals: { r: Racer; rig: CamRig; snow: Snowfall; wind: number; streaks: WindStreaks }[] = [];
+  sprays: Sprays; jolt: JoltFx; q = QUALITY.medium;
   phase: 'countdown' | 'racing' | 'finished' = 'countdown'; clock = 0; raceTime = 0; countT = -3.2; lastCount = 4; goT = 0;
   paused = false; disposed = false; ended = false; raf = 0; last = 0; acc = 0; hudT = 0; time = 0;
   toasts: { id: number; slot: number; text: string; kind: string; t: number }[] = []; toastId = 1;
-  fps = 60; fpsAcc = 0; fpsN = 0; dynScale = 1; dynT = 0; baseRatio = 1; endClock = 0; versusTimeout: number | null = null;
+  fps = 60; frameDt = 0.016; fpsAcc = 0; fpsN = 0; dynScale = 1; dynT = 0; baseRatio = 1; endClock = 0; versusTimeout: number | null = null;
   sens = 1; maxSpeed = 0; viewW = 1; viewH = 1; resizeObs: ResizeObserver | null = null;
   endless: boolean;
+  shot = typeof location !== 'undefined' && new URLSearchParams(location.search).has('shot'); // screenshot-only: auto-start + autopilot, never in normal play
 
   constructor(canvas: HTMLCanvasElement, cfg: RaceConfig, cb: RaceCallbacks) {
     this.canvas = canvas; this.cfg = cfg; this.cb = cb;
@@ -108,21 +110,21 @@ export class Race {
     this.baseRatio = Math.min(window.devicePixelRatio || 1, this.q.pixelCap) * st.resScale;
     this.renderer.setPixelRatio(this.baseRatio);
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.0;
+    this.renderer.toneMappingExposure = 1.08; // golden-hour grade: warm highlights, ACES roll-off
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
-    this.renderer.shadowMap.enabled = this.q.shadows; this.renderer.shadowMap.type = THREE.PCFShadowMap;
-    this.renderer.setClearColor(env.fog);
-    this.scene.fog = new THREE.FogExp2(env.fog, env.fogDensity);
-    this.scene.add(new THREE.HemisphereLight(env.hemiSky, env.hemiGround, env.hemiInt));
-    this.sunDir = new THREE.Vector3(...env.sunDir).normalize();
-    this.sun = new THREE.DirectionalLight(env.sun, env.sunInt);
+    this.renderer.shadowMap.enabled = this.q.shadows; this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.setClearColor(0xd9e4f2);
+    this.scene.fog = new THREE.FogExp2(0xd8e2f0, env.fogDensity * 0.68); // pale warm haze, mountains stay layered
+    this.scene.add(new THREE.HemisphereLight(0xeaf2ff, 0x9a8a76, env.hemiInt * 1.0)); // warm snow bounce from below
+    this.sunDir = new THREE.Vector3(env.sunDir[0], 0.34, env.sunDir[2]).normalize(); // low sun, long shadows
+    this.sun = new THREE.DirectionalLight(0xffc07d, env.sunInt * 1.28);
     this.sun.castShadow = this.q.shadows;
     this.sun.shadow.mapSize.set(this.q.shadowSize, this.q.shadowSize);
     const sc = this.sun.shadow.camera; sc.left = -45; sc.right = 45; sc.top = 45; sc.bottom = -45; sc.near = 1; sc.far = 260;
-    this.sun.shadow.bias = -0.0006; this.sun.shadow.normalBias = 0.35;
+    this.sun.shadow.bias = -0.0004; this.sun.shadow.normalBias = 0.22; this.sun.shadow.radius = 2; // tighter contact, less peter-panning
     this.scene.add(this.sun, this.sun.target);
     // cool fill/rim light from opposite the sun so shaded slope faces are not black (no shadows)
-    const rim = new THREE.DirectionalLight(0xbfd9ff, 0.55);
+    const rim = new THREE.DirectionalLight(0x9fc2ff, 0.7);
     rim.position.set(-this.sunDir.x * 80, 40, -this.sunDir.z * 80);
     this.scene.add(rim);
     this.sky = new Sky(env); this.scene.add(this.sky.group);
@@ -133,8 +135,9 @@ export class Race {
     });
     this.track.ensure(this.endless ? 900 : 600);
     this.world = new World(this.scene, this.track, this.q);
-    this.sprays = new Sprays(Math.round(900 * this.q.particles) + 50);
+    this.sprays = new Sprays(Math.round(3400 * this.q.particles) + 80);
     this.scene.add(this.sprays.points);
+    this.jolt = new JoltFx(this.scene); // rigid-body snow chunks; fallback if WASM fails
 
     // racers + grid
     const humans = cfg.racers.filter((r) => r.human);
@@ -158,16 +161,22 @@ export class Race {
       const model = new SkierModel(rc.look, rc.build, rc.char); model.root.rotation.order = 'YXZ'; this.scene.add(model.root);
       const ai = rc.human ? null : new AIDriver(rc.personality!, rc.skill ?? 0.6, 1000 + g * 17 + cfg.course.seed);
       const trail = rc.human && this.q.trails ? new Trail(0x9db6d4) : null; if (trail) this.scene.add(trail.mesh);
-      this.racers.push({ cfg: rc, sim, ai, model, trail, place: 1, sprayAcc: 0, pitch: 0, poseT: Math.random() * 10, finishClock: null, lastMistakes: 0, grid: g,
+      // soft contact blob: grounds the skier even when shadow maps are off/low
+      const blob = new THREE.Mesh(new THREE.CircleGeometry(0.62, 20),
+        new THREE.MeshBasicMaterial({ color: 0x1a2c4a, transparent: true, opacity: 0.22, depthWrite: false }));
+      blob.rotation.x = -Math.PI / 2; blob.renderOrder = 2; this.scene.add(blob);
+      this.racers.push({ cfg: rc, sim, ai, model, trail, place: 1, blob, sprayAcc: 0, pitch: 0, poseT: Math.random() * 10, finishClock: null, lastMistakes: 0, grid: g,
         lives: 3, cleanDist: 0, mult: 1, score: 0, lastDist: 0, nextLifeAt: 2000, dead: false, deadClock: 0 });
     });
     for (const r of this.racers) if (r.cfg.human) {
       const rig = new CamRig(); const wind = env.id === 'peak' ? 7 : 2;
       const snow = new Snowfall(Math.round(900 * this.q.snow * env.snow) + 60, wind);
-      this.scene.add(snow.points); this.locals.push({ r, rig, snow, wind });
+      const streaks = new WindStreaks(Math.round(140 * this.q.particles) + 10);
+      this.scene.add(snow.points, streaks.lines); this.locals.push({ r, rig, snow, wind, streaks });
     }
     this.locals.sort((a, b) => a.r.cfg.slot - b.r.cfg.slot);
 
+    if (this.shot) this.countT = -0.01;
     input.versus = cfg.mode === 'versus'; input.capture = true; input.reset();
     input.attach();
     this.resize();
@@ -214,7 +223,7 @@ export class Race {
   // ---------------- frame ----------------
   private frame(now: number) {
     let dt = (now - this.last) / 1000; this.last = now;
-    dt = clamp(dt, 0, 0.05);
+    dt = clamp(dt, 0, this.shot ? 0.25 : 0.05); this.frameDt = dt;
     this.time += this.paused ? 0 : dt;
     // fps + dynamic resolution
     if (dt > 0) { this.fpsAcc += dt; this.fpsN++; }
@@ -254,11 +263,12 @@ export class Race {
     let steps = 0, first = true;
     const humanInputs = new Map<Racer, Input>();
     for (const r of this.racers) if (r.cfg.human) humanInputs.set(r, input.read(r.cfg.slot));
-    while (this.acc >= stepDt && steps < 8) {
+    while (this.acc >= stepDt && steps < (this.shot ? 48 : 8)) {
       this.acc -= stepDt; steps++;
       for (const r of this.racers) {
         let inp: Input;
-        if (r.cfg.human) { const h = humanInputs.get(r)!; inp = { ...h, jump: h.jump && first }; if (this.endless && r.dead) inp = { steer: 0, jump: false, boost: false, brake: true }; }
+        if (r.cfg.human && this.shot) inp = { steer: clamp(-r.sim.d * 0.07 - r.sim.phi * 1.1, -1, 1), jump: false, boost: r.sim.v > 18, brake: false };
+        else if (r.cfg.human) { const h = humanInputs.get(r)!; inp = { ...h, jump: h.jump && first }; if (this.endless && r.dead) inp = { steer: 0, jump: false, boost: false, brake: true }; }
         else inp = r.ai!.control(r.sim, T, sims, stepDt);
         inputs.set(r, inp);
         r.sim.update(stepDt, inp, T, r.cfg.human);
@@ -269,7 +279,7 @@ export class Race {
       this.collideRacers(stepDt);
       if (this.endless) this.endlessStep(stepDt);
     }
-    if (steps >= 8) this.acc = 0;
+    if (steps >= (this.shot ? 48 : 8)) this.acc = 0;
     this.updateRanks();
     this.checkEnd(dt);
   }
@@ -313,11 +323,11 @@ export class Race {
       const heavy = human;
       switch (e.t) {
         case 'jump': if (heavy) audio.play(e.v === 2 ? 'boostjump' : 'jump'); this.burst(pos, e.v === 2 ? 20 : 8, e.v === 2 ? 6 : 3, e.v === 2 ? 0.6 : 0.4, e.v === 2 ? [0.55, 0.9, 1] : [1, 1, 1]); if (e.v === 2 && human) this.locals.forEach((l) => { if (l.r === r) { l.rig.shake = Math.max(l.rig.shake, 0.4); l.rig.fovPunch = 1; } }); break;
-        case 'land': if (heavy) audio.play('land', e.v); this.burst(pos, Math.min(30, 6 + e.v * 1.5), 5, 0.5, [1, 1, 1]); if (human) this.locals.forEach((l) => { if (l.r === r) l.rig.shake = Math.max(l.rig.shake, clamp(e.v / 14, 0, 0.7)); }); break;
-        case 'hardland': if (heavy) { audio.play('hardland'); this.toast(slot, 'HARD LANDING', 'bad'); } this.burst(pos, 40, 8, 0.6, [1, 1, 1]); this.locals.forEach((l) => { if (l.r === r) l.rig.shake = 1; }); break;
+        case 'land': if (heavy) audio.play('land', e.v); this.burst(pos, Math.min(30, 6 + e.v * 1.5), 5, 0.5, [1, 1, 1]); this.jolt.spawn(pos.x, pos.y + 0.15, pos.z, 0, 2.2, 0, Math.min(16, 4 + e.v), 4.5); if (human) this.locals.forEach((l) => { if (l.r === r) l.rig.shake = Math.max(l.rig.shake, clamp(e.v / 14, 0, 0.7)); }); break;
+        case 'hardland': if (heavy) { audio.play('hardland'); this.toast(slot, 'HARD LANDING', 'bad'); } this.burst(pos, 40, 8, 0.6, [1, 1, 1]); this.jolt.spawn(pos.x, pos.y + 0.2, pos.z, 0, 3.4, 0, 22, 6); this.locals.forEach((l) => { if (l.r === r) l.rig.shake = 1; }); break;
         case 'perfect': if (human) { this.toast(slot, 'PERFECT LANDING +BOOST', 'good'); } break;
         case 'trick': if (human) { audio.play('trick'); this.toast(slot, `TRICK x${e.v}  +BOOST`, 'good'); this.burst(pos, 30, 7, 0.5, [1, 0.9, 0.3]); } break;
-        case 'crash': if (human) { audio.play('crash'); this.toast(slot, 'CRASH!', 'bad'); this.locals.forEach((l) => { if (l.r === r) l.rig.shake = 1.4; }); if (this.endless) this.endlessCrash(r); } else if (this.nearHuman(r, 60)) audio.play('hit', 0.5); this.burst(pos, 50, 9, 0.7, [1, 1, 1]); break;
+        case 'crash': if (human) { audio.play('crash'); this.toast(slot, 'CRASH!', 'bad'); this.locals.forEach((l) => { if (l.r === r) l.rig.shake = 1.4; }); if (this.endless) this.endlessCrash(r); } else if (this.nearHuman(r, 60)) audio.play('hit', 0.5); this.burst(pos, 50, 9, 0.7, [1, 1, 1]); this.jolt.spawn(pos.x, pos.y + 0.3, pos.z, 0, 4.2, 0, 30, 7.5); break;
         case 'hit': if (human) { audio.play('hit'); this.toast(slot, 'OUCH!', 'bad'); this.locals.forEach((l) => { if (l.r === r) l.rig.shake = Math.max(l.rig.shake, 0.6); }); } this.burst(pos, 24, 6, 0.5, [1, 1, 1]); break;
         case 'bump': if (human) audio.play('bump'); this.burst(pos, 10, 4, 0.4, [1, 1, 1]); break;
         case 'bush': if (human) audio.play('bush'); this.burst(pos, 14, 4, 0.5, [0.9, 1, 0.95]); break;
@@ -428,6 +438,10 @@ export class Race {
       const tp = sim.grounded ? -Math.atan(g) : -Math.atan2(sim.vy, Math.max(sim.v, 5)) * 0.8;
       r.pitch = damp(r.pitch, tp, sim.grounded ? 14 : 5, dt);
       r.model.root.position.set(px, sim.y, pz);
+      { const gy = T.groundH(sim.s, sim.d); const air = Math.max(0, sim.y - gy);
+        r.blob.visible = near; r.blob.position.set(px, gy + 0.04, pz);
+        const bs = 1 + Math.min(air, 6) * 0.14; r.blob.scale.set(bs, bs * 1.35, 1);
+        (r.blob.material as THREE.MeshBasicMaterial).opacity = 0.22 * Math.max(0.25, 1 - air / 9); }
       r.model.root.rotation.set(r.pitch, -th, 0);
       r.poseT += dt;
       let mode: PoseMode = 'ski';
@@ -444,6 +458,18 @@ export class Race {
       if (!this.paused && sim.state !== 'grid') this.emitSpray(r, dt, px, pz, th);
     }
     this.sprays.update(this.paused ? 0 : dt, sprayPx);
+    if (!this.paused) {
+      const p0r = this.locals[0]?.r;
+      if (p0r) {
+        const q0 = T.query(p0r.sim.s);
+        const gp = new THREE.Vector3(q0.x - q0.tz * p0r.sim.d, T.groundH(p0r.sim.s, p0r.sim.d), q0.z + q0.tx * p0r.sim.d);
+        const rp = this.racers.filter((r) => Math.abs(r.sim.s - p0r.sim.s) < 70).map((r) => {
+          const q = T.query(r.sim.s);
+          return new THREE.Vector3(q.x - q.tz * r.sim.d, r.sim.y, q.z + q.tx * r.sim.d);
+        });
+        this.jolt.update(dt, gp, rp);
+      }
+    }
     // local cams + audio
     for (const l of this.locals) l.rig.update(l.r, T, dt, this.sens, this.time);
     const p0 = this.locals[0];
@@ -458,21 +484,24 @@ export class Race {
     const near = this.locals.some((l) => Math.abs(l.r.sim.s - sim.s) < 60);
     if (!near) return;
     const slide = Math.abs(Math.sin(sim.phi)) * sim.v;
-    const rate = (sim.v * 0.55 + slide * 2.2 + (sim.boosting ? 40 : 0)) * this.q.particles * (r.cfg.human ? 1 : 0.5);
+    // reference plume: dense, large, soft — rate/size scale with speed+carve+boost
+    const rate = (sim.v * 2.3 + slide * 6.5 + (sim.boosting ? 130 : 0)) * this.q.particles * (r.cfg.human ? 1 : 0.45);
     r.sprayAcc += rate * dt;
     const fx = Math.sin(th), fz = -Math.cos(th), rx = Math.cos(th), rz = Math.sin(th);
     const ice = (sim.surface & 1) !== 0, boost = sim.boosting || sim.padT > 0;
     let n = 0;
-    while (r.sprayAcc >= 1 && n < 6) {
+    while (r.sprayAcc >= 1 && n < 24) {
       r.sprayAcc -= 1; n++;
       const side = Math.random() < 0.5 ? -1 : 1, sl = Math.sign(Math.sin(sim.phi)) || side;
-      const col: [number, number, number] = boost ? [0.55, 0.9, 1] : ice ? [0.8, 0.95, 1] : [1, 1, 1];
+      const warm = 0.98 + Math.random() * 0.02;
+      const col: [number, number, number] = boost ? [0.9, 0.96, 1] : ice ? [0.88, 0.96, 1] : [warm, warm * 0.98, 0.95];
       this.sprays.emit(
-        px - fx * 0.7 + rx * 0.3 * side, sim.y + 0.12, pz - fz * 0.7 + rz * 0.3 * side,
-        -fx * sim.v * 0.12 + rx * ((Math.random() - 0.5) * 2.5 - sl * slide * 0.25), 0.8 + Math.random() * 2.2 + slide * 0.1, -fz * sim.v * 0.12 + rz * ((Math.random() - 0.5) * 2.5 - sl * slide * 0.25),
-        0.35 + Math.random() * 0.4, 0.5 + Math.random() * 0.5, col[0], col[1], col[2]);
+        px - fx * (0.4 + Math.random() * 0.8) + rx * 0.35 * side, sim.y + 0.08 + Math.random() * 0.3, pz - fz * (0.4 + Math.random() * 0.8) + rz * 0.35 * side,
+        -fx * sim.v * (0.08 + Math.random() * 0.15) + rx * ((Math.random() - 0.5) * 4.6 - sl * slide * 0.45), 1.4 + Math.random() * 4.2 + slide * 0.22, -fz * sim.v * (0.08 + Math.random() * 0.15) + rz * ((Math.random() - 0.5) * 4.6 - sl * slide * 0.45),
+        0.7 + Math.random() * 1.0, 0.9 + Math.random() * 0.9, col[0], col[1], col[2]);
     }
-    r.sprayAcc = Math.min(r.sprayAcc, 3);
+    r.sprayAcc = Math.min(r.sprayAcc, 10);
+    if (slide > 7 && Math.random() < dt * 22 * this.q.particles) this.jolt.spawn(px - fx * 0.6, sim.y + 0.12, pz - fz * 0.6, -fx * sim.v * 0.14 - rx * Math.sign(Math.sin(sim.phi)) * slide * 0.3, 2.4, -fz * sim.v * 0.14 - rz * Math.sign(Math.sin(sim.phi)) * slide * 0.3, 2, 2.6);
   }
 
   private burst(p: THREE.Vector3, n: number, speed: number, size: number, c: [number, number, number]) {
@@ -512,6 +541,8 @@ export class Race {
       l.snow.setCamera(l.rig.cam, this.time, h * pr);
       // snowfall streaks with speed: base wind up to ~2.5x at top speed, +0.5x on boost
       l.snow.setWind(l.wind * (1 + clamp(sim.v / 45, 0, 1.5) + (sim.boosting || sim.padT > 0 ? 0.5 : 0)));
+      { const fwd = new THREE.Vector3(); l.rig.cam.getWorldDirection(fwd);
+        l.streaks.update(this.paused ? 0 : this.frameDt, l.rig.cam.position, fwd, clamp(sim.v / 45, 0, 1.3), sim.boosting || sim.padT > 0); }
       void cp;
       r.render(this.scene, l.rig.cam);
     });
@@ -545,9 +576,9 @@ export class Race {
     this.resizeObs?.disconnect(); window.removeEventListener('resize', this.onResize);
     input.capture = false; input.reset();
     audio.silenceLoops();
-    for (const r of this.racers) { r.model.dispose(); r.trail?.dispose(); }
-    for (const l of this.locals) l.snow.dispose();
-    this.sprays.dispose(); this.world.dispose(); this.sky.dispose();
+    for (const r of this.racers) { r.model.dispose(); r.trail?.dispose(); r.blob.geometry.dispose(); (r.blob.material as THREE.Material).dispose(); }
+    for (const l of this.locals) { l.snow.dispose(); l.streaks.dispose(); }
+    this.sprays.dispose(); this.jolt.dispose(); this.world.dispose(); this.sky.dispose();
     this.renderer.dispose(); this.renderer.forceContextLoss();
   }
 }
