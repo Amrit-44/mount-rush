@@ -26,11 +26,13 @@ export class PreviewScene {
     const env = ENVS.valley;
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
-    this.renderer.shadowMap.enabled = true; this.renderer.shadowMap.type = THREE.PCFShadowMap;
-    this.renderer.setClearColor(env.fog);
-    this.scene.fog = new THREE.FogExp2(env.fog, 0.0035);
-    this.scene.add(new THREE.HemisphereLight(env.hemiSky, env.hemiGround, 1.1));
-    const sun = new THREE.DirectionalLight(0xffd2a0, 2.6); sun.position.set(-6, 7, 5); sun.castShadow = true;
+    this.renderer.shadowMap.enabled = true; this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping; this.renderer.toneMappingExposure = 1.13;
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.setClearColor(0xc7d8ee);
+    this.scene.fog = new THREE.FogExp2(0xc3d5ec, 0.0028);
+    this.scene.add(new THREE.HemisphereLight(0xffe0bd, 0x51627e, 1.0));
+    const sun = new THREE.DirectionalLight(0xffb36b, 3.1); sun.position.set(-7, 3.6, 5); sun.castShadow = true;
     sun.shadow.mapSize.set(1024, 1024); const sc = sun.shadow.camera; sc.left = -6; sc.right = 6; sc.top = 6; sc.bottom = -6; sc.near = 1; sc.far = 30;
     sun.shadow.bias = -0.0008; sun.shadow.normalBias = 0.03;
     this.scene.add(sun, sun.target);

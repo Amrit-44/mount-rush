@@ -1,0 +1,6 @@
+cabin = box(1.9,1.7,2.1) | move(0,0,1.55) | mat("cabred", color=(0.85,0.12,0.14), roughness=0.35)
+glass = box(1.96,0.85,1.76) | move(0,0,1.95) | mat("glass", color=(0.08,0.18,0.32), roughness=0.12)
+roof = box(2.05,1.85,0.22) | move(0,0,2.68) | mat("cabroof", color=(0.12,0.13,0.16), roughness=0.5)
+snowtop = box(2.1,1.9,0.16) | move(0,0,2.85) | mat("snow", color=(0.96,0.98,1.0), roughness=0.6)
+arm = cyl(r=0.09, h=1.5) | move(0,0,3.6) | mat("steel", color=(0.3,0.33,0.4), roughness=0.45)
+skirt = box(1.7,1.5,0.35) | move(0,0,0.32) | mat("skirt", color=(0.1,0.1,0.13), roughness=0.6)

@@ -6,60 +6,108 @@ export class Sky {
   group = new THREE.Group();
   private disposables: { dispose(): void }[] = [];
   constructor(env: EnvDef) {
-    const sunDir = new THREE.Vector3(...env.sunDir).normalize();
-    const geo = new THREE.SphereGeometry(2800, 24, 16);
+    // Phase 2 golden hour: low warm sun regardless of env theme (data.ts is
+    // frozen); palette derived here so every course gets the reference look.
+    const sunDir = new THREE.Vector3(env.sunDir[0], 0.30, env.sunDir[2]).normalize();
+    const geo = new THREE.SphereGeometry(2800, 32, 20);
     const mat = new THREE.ShaderMaterial({
       side: THREE.BackSide, depthWrite: false, fog: false,
       uniforms: {
-        top: { value: new THREE.Color(env.skyTop) }, hor: { value: new THREE.Color(env.skyHorizon) },
-        low: { value: new THREE.Color(env.fog) }, sun: { value: sunDir }, sunCol: { value: new THREE.Color(env.sun) },
+        top: { value: new THREE.Color(0x2a68c4) }, // softer alpine blue (target), env-independent
+        hor: { value: new THREE.Color(0xf6e7c9) }, // warm golden horizon
+        low: { value: new THREE.Color(0xd9e4f2) }, sun: { value: sunDir }, sunCol: { value: new THREE.Color(0xffb36b) },
       },
       vertexShader: 'varying vec3 vP; void main(){ vP = normalize(position); gl_Position = projectionMatrix*modelViewMatrix*vec4(position,1.0); }',
       fragmentShader: `varying vec3 vP; uniform vec3 top; uniform vec3 hor; uniform vec3 low; uniform vec3 sun; uniform vec3 sunCol;
-        void main(){ float h = vP.y; vec3 c = mix(hor, top, pow(clamp(h,0.0,1.0), 0.5));
+        void main(){ float h = vP.y; vec3 dir = normalize(vP);
+          vec3 c = mix(hor, top, pow(clamp(h,0.0,1.0), 0.42));
           c = mix(c, low, smoothstep(0.02,-0.12,h));
-          float sd = max(dot(normalize(vP), sun), 0.0);
-          c += sunCol * (pow(sd, 900.0)*1.6 + pow(sd, 40.0)*0.35 + pow(sd, 6.0)*0.12);
+          float sd = max(dot(dir, sun), 0.0);
+          // warm horizon band concentrated toward the sun azimuth
+          float az = pow(max(dot(normalize(vec3(dir.x,0.0,dir.z)), normalize(vec3(sun.x,0.0,sun.z))),0.0), 3.0);
+          c += vec3(1.0,0.55,0.25) * az * exp(-abs(h-0.03)*7.0) * 0.28;
+          c += sunCol * (pow(sd, 1400.0)*3.2 + pow(sd, 160.0)*0.9 + pow(sd, 24.0)*0.45 + pow(sd, 5.0)*0.20);
           gl_FragColor = vec4(c,1.0); }`,
     });
     const dome = new THREE.Mesh(geo, mat); dome.renderOrder = -10; dome.frustumCulled = false;
     this.group.add(dome); this.disposables.push(geo, mat);
 
-    // mountains
+    // Mountains (Phase 3A): blue-grey ROCK facets with snow only on the top
+    // cap, warm sun-facing facets, blue haze by distance. Per-FACE colours on
+    // a non-indexed cone: shared-vertex colours + a snow lerp starting at 58%
+    // height over 4 height segments was what made pale white cones.
     const rnd = mulberry32(99);
-    const fogC = new THREE.Color(env.fog), mt = new THREE.Color(env.mountain), snow = new THREE.Color(0xffffff);
+    const fogC = new THREE.Color(0x8fb0d8), rock = new THREE.Color(0x2c415e), rockHi = new THREE.Color(0x42597a); // dark: vertex colours are linear, output brightens
+    const snowSun = new THREE.Color(0xffe9c9), snowShade = new THREE.Color(0xa9c4e4), warm = new THREE.Color(0xffa866);
+    const sunAz = Math.atan2(sunDir.z, sunDir.x);
     const mm = new THREE.MeshBasicMaterial({ vertexColors: true, fog: false }); this.disposables.push(mm);
     const ring = (n: number, r0: number, r1: number, h0: number, h1: number, haze: number) => {
       for (let i = 0; i < n; i++) {
         const a = (i / n) * Math.PI * 2 + rnd() * 0.3, r = r0 + rnd() * (r1 - r0), h = h0 + rnd() * (h1 - h0);
-        const g = new THREE.ConeGeometry(h * (0.55 + rnd() * 0.4), h, 6 + Math.floor(rnd() * 3), 4, true);
+        const seed = rnd() * 40;
+        let g: THREE.BufferGeometry = new THREE.ConeGeometry(h * (0.85 + rnd() * 0.5), h, 8 + Math.floor(rnd() * 4), 6, true);
+        const p0 = g.attributes.position;
+        // radial ridge jitter keyed by angle+height band so shared verts agree
+        for (let k = 0; k < p0.count; k++) {
+          const x = p0.getX(k), y = p0.getY(k), z = p0.getZ(k);
+          if (y > h / 2 - 1) continue; // keep the peak sharp
+          const ang = Math.atan2(z, x), band = Math.round(((y + h / 2) / h) * 6);
+          const jit = 1 + (Math.sin(ang * 3 + seed) * 0.14 + Math.sin(ang * 5 - seed + band * 1.3) * 0.09);
+          p0.setX(k, x * jit); p0.setZ(k, z * jit);
+        }
+        g = g.toNonIndexed();
         const p = g.attributes.position;
-        for (let k = 0; k < p.count; k++) { const y = p.getY(k); if (y < h / 2 - 1) { p.setX(k, p.getX(k) * (0.85 + rnd() * 0.3)); p.setZ(k, p.getZ(k) * (0.85 + rnd() * 0.3)); } }
         const cols = new Float32Array(p.count * 3);
-        for (let k = 0; k < p.count; k++) {
-          const f = (p.getY(k) + h / 2) / h;
-          const c = mt.clone().multiplyScalar(0.75 + 0.25 * f).lerp(snow, smoothstep(0.38, 0.62, f)).lerp(fogC, haze);
-          cols[k * 3] = c.r; cols[k * 3 + 1] = c.g; cols[k * 3 + 2] = c.b;
+        const va = new THREE.Vector3(), vb = new THREE.Vector3(), vc = new THREE.Vector3(), e1 = new THREE.Vector3(), e2 = new THREE.Vector3(), nrm = new THREE.Vector3();
+        for (let k = 0; k < p.count; k += 3) {
+          va.fromBufferAttribute(p, k); vb.fromBufferAttribute(p, k + 1); vc.fromBufferAttribute(p, k + 2);
+          e1.subVectors(vb, va); e2.subVectors(vc, va); nrm.crossVectors(e1, e2).normalize();
+          const cy = (va.y + vb.y + vc.y) / 3, f = (cy + h / 2) / h;
+          const cx = (va.x + vb.x + vc.x) / 3, cz = (va.z + vb.z + vc.z) / 3;
+          const ang = Math.atan2(cz, cx);
+          const sunFace = Math.max(0, nrm.x * Math.cos(sunAz) + nrm.z * Math.sin(sunAz)); // true facet vs sun
+          const shade = 0.5 + 0.52 * sunFace + 0.14 * Math.max(0, nrm.y);
+          // irregular snowline, snow only near the summit
+          const snowLine = 0.70 + 0.10 * Math.sin(ang * 4 + seed) + 0.05 * Math.sin(ang * 9 - seed);
+          const snowK = smoothstep(snowLine, snowLine + 0.16, f);
+          const c = rock.clone().lerp(rockHi, f * 0.7).multiplyScalar(shade)
+            .lerp(snowShade.clone().lerp(snowSun, sunFace), snowK)
+            .lerp(warm, sunFace * sunFace * (0.18 + 0.5 * snowK) * smoothstep(0.15, 0.8, f))
+            .lerp(fogC, haze * (1 - f * 0.45)); // bases haze more than summits
+          for (let j = 0; j < 3; j++) { cols[(k + j) * 3] = c.r; cols[(k + j) * 3 + 1] = c.g; cols[(k + j) * 3 + 2] = c.b; }
         }
         g.setAttribute('color', new THREE.BufferAttribute(cols, 3));
         const m = new THREE.Mesh(g, mm); m.position.set(Math.cos(a) * r, h / 2 - 140, Math.sin(a) * r); m.frustumCulled = false;
         this.group.add(m); this.disposables.push(g);
       }
     };
-    ring(22, 1900, 2300, 700, 1200, 0.55); ring(18, 1350, 1700, 380, 700, 0.38); ring(14, 950, 1200, 180, 360, 0.22);
+    ring(24, 2000, 2450, 750, 1250, 0.34); ring(20, 1450, 1850, 420, 760, 0.2); ring(16, 1000, 1350, 210, 430, 0.1); ring(11, 720, 980, 120, 270, 0.04);
 
     // clouds
     const cc = document.createElement('canvas'); cc.width = cc.height = 128;
-    const g = cc.getContext('2d')!; const gr = g.createRadialGradient(64, 64, 4, 64, 64, 62);
-    gr.addColorStop(0, 'rgba(255,255,255,0.95)'); gr.addColorStop(0.6, 'rgba(255,255,255,0.4)'); gr.addColorStop(1, 'rgba(255,255,255,0)');
-    g.fillStyle = gr; g.fillRect(0, 0, 128, 128);
+    const g = cc.getContext('2d')!;
+    // multi-puff cloud sprite (flat base, brighter tops) instead of one radial blob
+    const puffs: [number, number, number][] = [[38, 78, 30], [62, 64, 38], [88, 74, 32], [52, 84, 34], [78, 86, 30]];
+    for (const [x, y, r] of puffs) {
+      const gr = g.createRadialGradient(x, y - r * 0.35, 2, x, y, r);
+      gr.addColorStop(0, 'rgba(255,255,255,0.95)'); gr.addColorStop(0.55, 'rgba(245,250,255,0.45)'); gr.addColorStop(1, 'rgba(240,248,255,0)');
+      g.fillStyle = gr; g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); g.fill();
+    }
     const ct = new THREE.CanvasTexture(cc); this.disposables.push(ct);
-    const cm = new THREE.SpriteMaterial({ map: ct, fog: false, depthWrite: false, transparent: true, opacity: 0.85, color: new THREE.Color(env.skyHorizon).lerp(new THREE.Color(0xffffff), 0.6) });
+    const cm = new THREE.SpriteMaterial({ map: ct, fog: false, depthWrite: false, transparent: true, opacity: 0.8, color: new THREE.Color(0xffe3c2) });
     this.disposables.push(cm);
-    for (let i = 0; i < 26; i++) {
+    for (let i = 0; i < 30; i++) {
       const a = rnd() * Math.PI * 2, r = 1200 + rnd() * 1300;
-      const s = new THREE.Sprite(cm); s.position.set(Math.cos(a) * r, 220 + rnd() * 380, Math.sin(a) * r);
-      s.scale.set(500 + rnd() * 700, 120 + rnd() * 150, 1); this.group.add(s);
+      const s = new THREE.Sprite(cm); s.position.set(Math.cos(a) * r, 240 + rnd() * 420, Math.sin(a) * r);
+      s.scale.set(500 + rnd() * 700, 110 + rnd() * 140, 1); this.group.add(s);
+    }
+    // valley cloud sea: low wide soft banks between mountain layers (reference)
+    const cm2 = new THREE.SpriteMaterial({ map: ct, fog: false, depthWrite: false, transparent: true, opacity: 0.5, color: new THREE.Color(0xfff1de) });
+    this.disposables.push(cm2);
+    for (let i = 0; i < 22; i++) {
+      const a = rnd() * Math.PI * 2, r = 800 + rnd() * 900;
+      const s = new THREE.Sprite(cm2); s.position.set(Math.cos(a) * r, -60 + rnd() * 130, Math.sin(a) * r);
+      s.scale.set(700 + rnd() * 800, 90 + rnd() * 90, 1); this.group.add(s);
     }
   }
   follow(cam: THREE.Camera) { this.group.position.copy(cam.position); }
@@ -68,8 +116,8 @@ export class Sky {
 
 const PT_VERT = `attribute float aSize; attribute float aAlpha; attribute vec3 aColor; uniform float uPx; varying float vA; varying vec3 vC;
 void main(){ vec4 mv = modelViewMatrix*vec4(position,1.0); gl_Position = projectionMatrix*mv;
- gl_PointSize = clamp(aSize*uPx/max(-mv.z,0.1), 0.0, 90.0); vA = aAlpha; vC = aColor; }`;
-const PT_FRAG = `varying float vA; varying vec3 vC; void main(){ float d = length(gl_PointCoord-0.5); if(d>0.5) discard; gl_FragColor = vec4(vC, vA*(1.0-d*1.6)); }`;
+ gl_PointSize = clamp(aSize*uPx/max(-mv.z,0.1), 0.0, 280.0); vA = aAlpha; vC = aColor; }`;
+const PT_FRAG = `varying float vA; varying vec3 vC; void main(){ float d = length(gl_PointCoord-0.5)*2.0; if(d>1.0) discard; float a = pow(1.0-d, 2.4); gl_FragColor = vec4(vC, vA*a); }`;
 
 export class Snowfall {
   points: THREE.Points; mat: THREE.ShaderMaterial; geo: THREE.BufferGeometry;
@@ -131,7 +179,7 @@ export class Sprays {
       this.vel[i * 3] *= drag; this.vel[i * 3 + 1] = this.vel[i * 3 + 1] * drag - 6 * dt; this.vel[i * 3 + 2] *= drag;
       this.pos[i * 3] += this.vel[i * 3] * dt; this.pos[i * 3 + 1] += this.vel[i * 3 + 1] * dt; this.pos[i * 3 + 2] += this.vel[i * 3 + 2] * dt;
       const f = Math.max(0, this.life[i] / this.maxLife[i]);
-      this.alpha[i] = f * 0.85; this.size[i] = this.base[i] * (1.6 - f * 0.6);
+      this.alpha[i] = Math.min(1, f * 1.5) * 0.42; this.size[i] = this.base[i] * (2.3 - f * 1.3); // bigger, softer plume expands as it dissipates
     }
     for (const k of ['position', 'aColor', 'aSize', 'aAlpha']) (this.geo.attributes[k] as THREE.BufferAttribute).needsUpdate = true;
     this.mat.uniforms.uPx.value = px;
@@ -196,6 +244,53 @@ export class Trail {
     (this.geo.attributes.position as THREE.BufferAttribute).needsUpdate = true;
     (this.geo.attributes.color as THREE.BufferAttribute).needsUpdate = true;
     this.geo.index!.needsUpdate = true;
+  }
+  dispose() { this.geo.dispose(); this.mat.dispose(); }
+}
+
+/** Speed-driven wind streaks: pooled line segments streaming past the camera.
+ *  Intensity is driven by actual racer speed/boost from race.ts; zero when slow. */
+export class WindStreaks {
+  lines: THREE.LineSegments; geo: THREE.BufferGeometry; mat: THREE.LineBasicMaterial;
+  n: number; pos: Float32Array; vel: Float32Array; life: Float32Array; head = 0; acc = 0;
+  constructor(n = 140) {
+    this.n = n;
+    this.pos = new Float32Array(n * 6); this.vel = new Float32Array(n * 3); this.life = new Float32Array(n);
+    this.geo = new THREE.BufferGeometry();
+    this.geo.setAttribute('position', new THREE.BufferAttribute(this.pos, 3).setUsage(THREE.DynamicDrawUsage));
+    this.mat = new THREE.LineBasicMaterial({ color: 0xeaf6ff, transparent: true, opacity: 0, depthWrite: false });
+    this.lines = new THREE.LineSegments(this.geo, this.mat);
+    this.lines.frustumCulled = false; this.lines.renderOrder = 6;
+  }
+  /** camPos/forward: camera world pos + unit forward; speed01 ~0..1.3, boost adds density. */
+  update(dt: number, camPos: THREE.Vector3, fwd: THREE.Vector3, speed01: number, boost: boolean) {
+    const intensity = Math.max(0, Math.min(1, (speed01 - 0.45) / 0.55)) * (boost ? 1 : 0.75);
+    this.mat.opacity += ((intensity * 0.5) - this.mat.opacity) * Math.min(1, dt * 4);
+    this.acc += intensity * (boost ? 90 : 55) * dt;
+    const rx = fwd.z, rz = -fwd.x; // right vector (xz)
+    while (this.acc >= 1) {
+      this.acc -= 1;
+      const i = this.head; this.head = (this.head + 1) % this.n;
+      const side = (Math.random() * 2 - 1) * 7, up = Math.random() * 4 - 1.2, ahead = 10 + Math.random() * 16;
+      const x = camPos.x + fwd.x * ahead + rx * side;
+      const y = camPos.y + up;
+      const z = camPos.z + fwd.z * ahead + rz * side;
+      const len = 0.7 + speed01 * 1.6;
+      this.pos[i * 6] = x; this.pos[i * 6 + 1] = y; this.pos[i * 6 + 2] = z;
+      this.pos[i * 6 + 3] = x - fwd.x * len; this.pos[i * 6 + 4] = y; this.pos[i * 6 + 5] = z - fwd.z * len;
+      const sp = 18 + speed01 * 34;
+      this.vel[i * 3] = -fwd.x * sp; this.vel[i * 3 + 1] = 0; this.vel[i * 3 + 2] = -fwd.z * sp;
+      this.life[i] = 0.55;
+    }
+    for (let i = 0; i < this.n; i++) {
+      if (this.life[i] <= 0) continue;
+      this.life[i] -= dt;
+      const dx = this.vel[i * 3] * dt, dz = this.vel[i * 3 + 2] * dt;
+      this.pos[i * 6] += dx; this.pos[i * 6 + 2] += dz;
+      this.pos[i * 6 + 3] += dx; this.pos[i * 6 + 5] += dz;
+      if (this.life[i] <= 0) { this.pos[i * 6 + 1] = -9999; this.pos[i * 6 + 4] = -9999; }
+    }
+    (this.geo.attributes.position as THREE.BufferAttribute).needsUpdate = true;
   }
   dispose() { this.geo.dispose(); this.mat.dispose(); }
 }

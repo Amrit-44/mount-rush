@@ -1,14 +1,15 @@
 import { ReactNode, useMemo, useState } from 'react';
 import { audio } from '../game/audio';
-import { CHAPTERS, COURSES, CourseDef, ENVS, EVENTS, EnvId, CareerEvent, courseById, levelFromXp, objectiveTargets, objectiveText } from '../game/data';
+import { CHAPTERS, CHARACTERS, COURSES, CourseDef, ENVS, EVENTS, EnvId, CareerEvent, ITEMS, characterById, courseById, itemById, levelFromXp, modsText, objectiveTargets, objectiveText, resolveCharLook, skiStats } from '../game/data';
 import { courseUnlocked, envUnlocked, eventLockReason, eventUnlocked, medalPoints } from '../game/progression';
 import { Quality, SaveData, resetSave, updateSave, useSave } from '../game/save';
 import { Difficulty, RaceSetup, opponentsFor } from '../game/setup';
 import { Track } from '../game/track';
 import { fmtDist, fmtTime } from '../game/util';
-import { Btn, Coin, Header, Medal, MenuBtn, Panel, Segmented, Slider, Stars, Toggle, XpBar, sfx } from './common';
+import { ArtTile, Btn, Coin, Header, Icon, IconName, LodgeBackdrop, Medal, MenuBtn, MountainLogo, Panel, Segmented, Slider, Stars, Toggle, XpBar, sfx } from './common';
 
-const ENV_ICON: Record<EnvId, string> = { forest: '🌲', peak: '🏔️', valley: '❄️' };
+const ENV_ICON: Record<EnvId, IconName> = { forest: 'pine', peak: 'mountain', valley: 'snowflake' };
+const EnvIcon = ({ env, size = 20 }: { env: EnvId; size?: number }) => <Icon name={ENV_ICON[env]} size={size} />;
 
 // ---------------- track preview ----------------
 const previewCache = new Map<string, { pts: [number, number][]; prof: [number, number][]; marks: { x: number; z: number; t: string }[]; len: number }>();
@@ -56,41 +57,109 @@ export function TrackPreview({ course, compact = false }: { course: CourseDef; c
         <div className="text-xs text-sky-200/80 leading-snug mt-1">
           <div>Length <b className="text-white">{(course.length / 1000).toFixed(1)} km</b></div>
           <div>Drop <b className="text-white">{Math.round(y1 - y0)} m</b></div>
-          <div className="text-[10px] mt-1 opacity-70">🟢 start · ⚪ finish · 🟠 jumps · 🟤 bridges</div>
+          <div className="text-[10px] mt-1 opacity-80 flex flex-wrap gap-x-2.5 gap-y-1"><span><span className="legend-dot" style={{ background: '#44e08a' }} />start</span><span><span className="legend-dot" style={{ background: '#ffffff' }} />finish</span><span><span className="legend-dot" style={{ background: '#ff8a2a' }} />jumps</span><span><span className="legend-dot" style={{ background: '#c08a52' }} />bridges</span></div>
         </div>
       </div>
     </div>
   );
 }
 
-// ---------------- main menu ----------------
+// ---------------- main menu (lodge vista, glass buttons, skier stats) ----------------
+const hex = (n: unknown, fallback = '#2a62d6') => (typeof n === 'number' ? `#${n.toString(16).padStart(6, '0')}` : fallback);
+
+function JacketTile({ id, active, onPick }: { id: string; active: boolean; onPick: () => void }) {
+  const item = itemById(id);
+  if (!item) return null;
+  const body = hex(item.d.jacket), accent = hex(item.d.accent, '#ffffff');
+  return (
+    <button onClick={onPick} onMouseEnter={() => sfx('hover')} title={item.name} aria-label={`Wear ${item.name}`}
+      className={`outfit-tile ${active ? 'outfit-tile-active' : ''}`}>
+      <svg viewBox="0 0 48 48" className="w-11 h-11" aria-hidden="true">
+        <path d="M17 6 Q24 11 31 6 L41 12 L36 24 L33.5 22 V43 H14.5 V22 L12 24 L7 12Z" fill={body} />
+        <path d="M17 6 Q24 11 31 6 L33 11.5 Q24 16.5 15 11.5Z" fill="rgba(0,0,0,.35)" />
+        <path d="M24 14 V43" stroke={accent} strokeWidth="2.4" />
+        <path d="M14.5 34 H33.5" stroke={accent} strokeWidth="3.2" />
+        <path d="M17 8 L15 43 H24 V14 Q19.5 12 17 8Z" fill="#ffffff" opacity=".22" />
+      </svg>
+      <span className="outfit-tile-name">{item.name.replace(/ Jacket| Hoodie| Suit| Puffer| Weave/g, '')}</span>
+    </button>
+  );
+}
+
 export function MainMenu({ go, onQuick }: { go: (s: string) => void; onQuick: () => void }) {
   const save = useSave();
   const lv = levelFromXp(save.xp);
+  const char = characterById(save.characters?.selected ?? 'rookie') ?? CHARACTERS[0];
+  const look = resolveCharLook(char, save.charLooks?.[char.id]);
+  const ski = skiStats(look), mods = char.mods;
+  // Ratings are a display scaling of the real ski + character multipliers.
+  const rate = (v: number) => Math.max(40, Math.min(99, Math.round(84 * v)));
+  const stats: [string, number][] = [
+    ['Speed', rate(ski.top * (mods.top ?? 1) * (mods.accel ?? 1))],
+    ['Control', rate(ski.grip * (mods.grip ?? 1) * (mods.steer ?? 1))],
+    ['Stamina', rate((1 / (mods.boostDrain ?? 1)) * (1 / (mods.crashDur ?? 1)))],
+    ['Boost', rate(ski.boost * (mods.boostRegen ?? 1))],
+  ];
+  const jackets = ITEMS.filter((i) => i.cat === 'jacket' && (save.owned.includes(i.id) || i.id === look.jacket))
+    .sort((a, b) => Number(b.id === look.jacket) - Number(a.id === look.jacket)).slice(0, 4);
+  const wear = (id: string) => { sfx('click'); updateSave((d) => { d.equipped.jacket = id; if (!d.charLooks[char.id]) d.charLooks[char.id] = {} as typeof d.equipped; d.charLooks[char.id].jacket = id; }); };
   return (
-    <div className="h-full flex flex-col screen-in overflow-y-auto relative">
-      <div className="menu-aurora" />
-      <div className="flex justify-end items-start gap-3 p-3 sm:p-5 relative z-10">
-        <div className="glass rounded-xl px-4 py-2 w-56">
-          <div className="flex justify-between items-baseline"><span className="font-display font-black text-xl">LVL {lv.level}</span><Coin n={save.coins} className="text-amber-200" /></div>
-          <XpBar into={lv.into} need={lv.need} />
-          <div className="text-[10px] text-sky-200/70 mt-1 text-right">{lv.into} / {lv.need} XP</div>
+    <div className="menu-root h-full flex flex-col screen-in overflow-y-auto relative">
+      <LodgeBackdrop />
+      {/* top bar: logo left, coins + gear right (reference) */}
+      <div className="menu-top flex justify-between items-start gap-3 p-4 sm:p-6 relative z-10">
+        <MountainLogo />
+        <div className="flex items-center gap-2 shrink-0">
+          <div className="glass-pill"><Coin n={save.coins} className="text-amber-200 text-lg" /></div>
+          <button className="glass-pill glass-pill-btn" onClick={() => { sfx('click'); go('settings'); }} aria-label="Settings"><Icon name="gear" size={24} /></button>
         </div>
       </div>
-      <div className="flex-1 flex flex-col justify-center px-5 sm:px-12 pb-8 max-w-xl relative z-10">
-        <div className="mb-6">
-          <div className="font-display font-black italic uppercase text-6xl sm:text-8xl leading-[0.85] logo-text">Mount<br />Rush</div>
-          <div className="font-display font-extrabold tracking-[0.35em] text-sky-200 text-sm sm:text-base mt-2">DOWNHILL SKI RACING</div>
-        </div>
-        <div className="flex flex-col gap-2.5">
-          <MenuBtn icon="⛷️" sub="Quick race vs 5 rivals" onClick={onQuick} delay={0}>Play</MenuBtn>
-          <MenuBtn icon="🏆" sub={`${Object.values(save.medals).filter(Boolean).length}/${EVENTS.length} events completed`} onClick={() => go('career')} delay={60}>Career</MenuBtn>
-          <MenuBtn icon="♾️" sub={`Best ${fmtDist(save.endlessBest.distance)}`} onClick={() => go('endless')} delay={120}>Endless</MenuBtn>
-          <MenuBtn icon="👥" sub="Local split-screen" onClick={() => go('versus')} delay={180}>Two Players</MenuBtn>
-          <MenuBtn icon="🎿" sub="Characters, outfits & more" onClick={() => go('garage')} delay={240}>Store</MenuBtn>
+
+      <div className="menu-grid flex-1 grid gap-5 px-4 sm:px-8 pb-6 relative z-10 lg:grid-cols-[minmax(300px,420px)_1fr_minmax(270px,330px)] items-end">
+        {/* glass menu column */}
+        <div className="menu-col flex flex-col gap-2.5 w-full max-w-[420px]">
+          <MenuBtn primary icon={<ArtTile name="skier" />} sub="Quick race vs 5 rivals" onClick={onQuick} delay={0}>Play</MenuBtn>
+          <MenuBtn icon={<ArtTile name="trophy" />} sub={`${Object.values(save.medals).filter(Boolean).length}/${EVENTS.length} events completed`} onClick={() => go('career')} delay={60}>Career</MenuBtn>
+          <MenuBtn icon={<ArtTile name="infinity" />} sub={`Best ${fmtDist(save.endlessBest.distance)}`} onClick={() => go('endless')} delay={120}>Endless</MenuBtn>
+          <MenuBtn icon={<ArtTile name="players" />} sub="Local split-screen" onClick={() => go('versus')} delay={180}>Two Players</MenuBtn>
+          <MenuBtn icon={<ArtTile name="store" />} sub="Characters, outfits & more" onClick={() => go('garage')} delay={240}>Store</MenuBtn>
           <div className="grid grid-cols-2 gap-2.5">
-            <MenuBtn icon="⚙️" onClick={() => go('settings')} delay={300}>Settings</MenuBtn>
-            <MenuBtn icon="📊" onClick={() => go('stats')} delay={360}>Stats</MenuBtn>
+            <MenuBtn icon={<ArtTile name="gear" size={44} />} onClick={() => go('settings')} delay={300}>Settings</MenuBtn>
+            <MenuBtn icon={<ArtTile name="chart" size={44} />} onClick={() => go('stats')} delay={360}>Stats</MenuBtn>
+          </div>
+        </div>
+
+        <div className="menu-spacer hidden lg:block" />
+
+        {/* skier stats + outfit selector (reference right column) */}
+        <div className="menu-side flex flex-col gap-3 w-full max-w-[420px] lg:max-w-none">
+          <div className="glass-panel menu-stats p-4">
+            <div className="flex items-baseline justify-between gap-2">
+              <div className="font-display font-black italic uppercase tracking-wider text-lg">Skier Stats</div>
+              <div className="text-xs text-sky-200/80 font-bold">LVL {lv.level}</div>
+            </div>
+            <div className="text-sm font-bold text-white leading-tight">{char.name} <span className="text-sky-300 font-semibold">· {char.title}</span></div>
+            <div className="mt-2.5 space-y-1.5">
+              {stats.map(([k, v]) => (
+                <div key={k} className="flex items-center gap-2 text-sm">
+                  <span className="w-[68px] text-sky-100/90">{k}</span>
+                  <span className="stat-track"><span className="stat-fill" style={{ width: `${v}%` }} /></span>
+                  <b className="w-7 text-right tabular-nums">{v}</b>
+                </div>
+              ))}
+            </div>
+            <div className="menu-mods text-[11px] text-sky-200/75 mt-2">{modsText(mods)}</div>
+            <div className="menu-xp mt-2.5"><XpBar into={lv.into} need={lv.need} />
+              <div className="text-[10px] text-sky-200/70 mt-1 text-right">{lv.into} / {lv.need} XP</div></div>
+          </div>
+          <div className="glass-panel menu-outfit p-4">
+            <div className="font-display font-black italic uppercase tracking-wider text-lg mb-2">Select Outfit</div>
+            <div className="flex gap-2">
+              {jackets.map((j) => <JacketTile key={j.id} id={j.id} active={j.id === look.jacket} onPick={() => wear(j.id)} />)}
+              <button className="outfit-tile outfit-tile-more" onClick={() => { sfx('click'); go('garage'); }} aria-label="More outfits in the store">
+                <Icon name="store" size={34} /><span className="outfit-tile-name">Store</span>
+              </button>
+            </div>
           </div>
         </div>
       </div>
@@ -114,9 +183,9 @@ function EventDetail({ ev, onClose, onStart }: { ev: CareerEvent; onClose: () =>
             <div>
               <div className="text-xs font-bold tracking-widest text-sky-300/80">EVENT {ev.index + 1} · {CHAPTERS[ev.chapter].toUpperCase()}</div>
               <h3 className="font-display font-black italic uppercase text-3xl leading-none mt-1">{ev.name}</h3>
-              <div className="text-sm mt-1" style={{ color: env.accent }}>{ENV_ICON[course.env]} {course.name} · {env.name}</div>
+              <div className="text-sm mt-1" style={{ color: env.accent }}><EnvIcon env={course.env} /> {course.name} · {env.name}</div>
             </div>
-            <button className="lg:hidden text-2xl px-2" onClick={onClose}>✕</button>
+            <button className="lg:hidden px-1" onClick={onClose} aria-label="Close"><Icon name="close" size={28} /></button>
           </div>
           <div className="mt-4"><TrackPreview course={course} /></div>
           <div className="mt-4 glass-light rounded-xl p-3">
@@ -142,7 +211,7 @@ function EventDetail({ ev, onClose, onStart }: { ev: CareerEvent; onClose: () =>
           <div className="mt-4">
             {unlocked
               ? <Btn big variant="hot" className="w-full" onClick={() => onStart({ mode: 'career', eventId: ev.id })}>{medal ? 'Race again' : 'Start event'}</Btn>
-              : <div className="text-center text-amber-200 font-semibold bg-navy/60 rounded-xl py-3 border border-amber-300/30">🔒 {eventLockReason(save, ev)}</div>}
+              : <div className="text-center text-amber-200 font-semibold bg-navy/60 rounded-xl py-3 border border-amber-300/30"><span className="inline-flex items-center gap-2 justify-center"><Icon name="lock" size={22} />{eventLockReason(save, ev)}</span></div>}
           </div>
         </div>
       </Panel>
@@ -167,7 +236,7 @@ export function CareerMenu({ onBack, onStart }: { onBack: () => void; onStart: (
           return (
             <button key={c} onClick={() => { sfx(open ? 'click' : 'deny'); if (open) setChapter(i); }}
               className={`shrink-0 px-4 py-2 rounded-xl font-display font-extrabold uppercase tracking-wider text-sm border transition-all ${chapter === i ? 'bg-sky-400 text-navy border-sky-200' : 'bg-navy2/50 border-sky-300/20 text-sky-100'} ${open ? '' : 'opacity-50'}`}>
-              {open ? ENV_ICON[(['forest', 'peak', 'valley'] as EnvId[])[i]] : '🔒'} {c}
+              {open ? <EnvIcon env={(['forest', 'peak', 'valley'] as EnvId[])[i]} /> : <Icon name="lock" size={20} />} {c}
             </button>
           );
         })}
@@ -184,9 +253,9 @@ export function CareerMenu({ onBack, onStart }: { onBack: () => void; onStart: (
                     <div className="w-11 h-11 rounded-xl bg-gradient-to-b from-sky-400 to-blue-600 flex items-center justify-center font-display font-black text-xl text-navy shrink-0">{e.index + 1}</div>
                     <div className="min-w-0 flex-1">
                       <div className="font-display font-extrabold uppercase text-xl leading-none truncate">{e.name}</div>
-                      <div className="text-xs text-sky-200/70 truncate mt-1">{ENV_ICON[course.env]} {course.name}</div>
+                      <div className="text-xs text-sky-200/70 truncate mt-1"><EnvIcon env={course.env} size={18} /> {course.name}</div>
                     </div>
-                    {un ? <Medal m={m} size={32} /> : <span className="text-2xl">🔒</span>}
+                    {un ? <Medal m={m} size={32} /> : <Icon name="lock" size={30} />}
                   </div>
                   <div className="mt-3 text-xs text-sky-100/90 flex items-center justify-between gap-2">
                     <span className="truncate">{objectiveText(e.objective)}</span>
@@ -219,7 +288,7 @@ function CoursePicker({ save, value, onChange }: { save: SaveData; value: string
             className={`glass rounded-2xl p-3 text-left transition-all ${value === c.id ? 'ring-2 ring-sky-300 -translate-y-0.5' : ''} ${un ? 'hover:-translate-y-1' : 'opacity-50'}`}>
             <div className="flex items-center justify-between">
               <div className="font-display font-extrabold uppercase text-xl leading-none">{c.name}</div>
-              <span>{un ? ENV_ICON[c.env] : '🔒'}</span>
+              <span>{un ? <EnvIcon env={c.env} size={26} /> : <Icon name="lock" size={26} />}</span>
             </div>
             <div className="text-xs mb-2" style={{ color: env.accent }}>{env.name}</div>
             {un ? <TrackPreview course={c} compact /> : <div className="text-xs text-amber-200/90 py-6">Unlock by progressing in Career</div>}
@@ -242,7 +311,7 @@ export function QuickMenu({ onBack, onStart }: { onBack: () => void; onStart: (s
       <div className="glass px-4 sm:px-6 py-3 flex flex-wrap items-center gap-3 justify-between shrink-0">
         <div className="w-full sm:w-80"><div className="text-xs font-bold tracking-widest text-sky-300/80 mb-1">AI DIFFICULTY</div>
           <Segmented options={[{ id: 'easy', label: 'Easy' }, { id: 'normal', label: 'Normal' }, { id: 'hard', label: 'Hard' }]} value={diff} onChange={setDiff} /></div>
-        <Btn big variant="hot" onClick={() => onStart({ mode: 'quick', courseId: course, diff })}>Race! ⛷️</Btn>
+        <Btn big variant="hot" onClick={() => onStart({ mode: 'quick', courseId: course, diff })}>Race! <Icon name="skier" size={30} /></Btn>
       </div>
     </div>
   );
@@ -261,7 +330,7 @@ export function EndlessMenu({ onBack, onStart }: { onBack: () => void; onStart: 
             return (
               <button key={id} onClick={() => { sfx(un ? 'click' : 'deny'); if (un) setEnv(id); }}
                 className={`glass rounded-2xl p-5 text-left transition-all ${env === id ? 'ring-2 ring-sky-300 -translate-y-1' : ''} ${un ? 'hover:-translate-y-1' : 'opacity-50'}`}>
-                <div className="text-4xl">{un ? ENV_ICON[id] : '🔒'}</div>
+                <div>{un ? <ArtTile name={ENV_ICON[id]} size={72} /> : <ArtTile name="lock" size={72} />}</div>
                 <div className="font-display font-black italic uppercase text-2xl mt-2">{e.name}</div>
                 <div className="text-sm text-sky-100/80 mt-1">{un ? e.desc : 'Unlock by reaching this chapter in Career.'}</div>
               </button>
@@ -272,11 +341,11 @@ export function EndlessMenu({ onBack, onStart }: { onBack: () => void; onStart: 
           <div><div className="text-xs font-bold tracking-widest text-sky-300/80">BEST DISTANCE</div><div className="font-display font-black text-3xl">{fmtDist(save.endlessBest.distance)}</div></div>
           <div><div className="text-xs font-bold tracking-widest text-sky-300/80">BEST SCORE</div><div className="font-display font-black text-3xl">{save.endlessBest.score.toLocaleString()}</div></div>
           <div className="col-span-2 text-sm text-sky-100/90 text-left">
-            <b>How it works:</b> 3 lives ♥ — every crash costs one. Earn +1 life every 2 km. Stay clean to build your score multiplier (up to ×8). Jump, boost and collect coins. The mountain gets faster and denser the further you go.
+            <b>How it works:</b> 3 lives <Icon name="heart" size={18} /> — every crash costs one. Earn +1 life every 2 km. Stay clean to build your score multiplier (up to ×8). Jump, boost and collect coins. The mountain gets faster and denser the further you go.
           </div>
         </Panel>
       </div>
-      <div className="glass px-4 sm:px-6 py-3 flex justify-end shrink-0"><Btn big variant="hot" onClick={() => onStart({ mode: 'endless', env })}>Start run ♾️</Btn></div>
+      <div className="glass px-4 sm:px-6 py-3 flex justify-end shrink-0"><Btn big variant="hot" onClick={() => onStart({ mode: 'endless', env })}>Start run <Icon name="infinity" size={30} /></Btn></div>
     </div>
   );
 }
@@ -301,7 +370,7 @@ export function VersusMenu({ onBack, onStart }: { onBack: () => void; onStart: (
       <div className="glass px-4 sm:px-6 py-3 flex flex-wrap items-center gap-3 justify-between shrink-0">
         <div className="w-full sm:w-72"><div className="text-xs font-bold tracking-widest text-sky-300/80 mb-1">AI RACERS</div>
           <Segmented options={[{ id: 'off', label: 'None' }, { id: 'on', label: '3 Rivals' }]} value={ai ? 'on' : 'off'} onChange={(v) => setAi(v === 'on')} /></div>
-        <Btn big variant="hot" onClick={() => onStart({ mode: 'versus', courseId: course, ai })}>Start race 👥</Btn>
+        <Btn big variant="hot" onClick={() => onStart({ mode: 'versus', courseId: course, ai })}>Start race <Icon name="players" size={30} /></Btn>
       </div>
     </div>
   );
@@ -329,7 +398,7 @@ export function StatsMenu({ onBack }: { onBack: () => void }) {
         </div>
         <Panel title="Best times" className="mt-4 pb-3">
           <div className="px-5 grid sm:grid-cols-2 lg:grid-cols-3 gap-x-6 gap-y-1 mt-2">
-            {COURSES.map((c) => <div key={c.id} className="flex justify-between text-sm border-b border-sky-300/10 py-1.5"><span>{ENV_ICON[c.env]} {c.name}</span><b className="font-mono">{fmtTime(save.bestTimes[c.id])}</b></div>)}
+            {COURSES.map((c) => <div key={c.id} className="flex justify-between text-sm border-b border-sky-300/10 py-1.5"><span className="inline-flex items-center gap-1.5"><EnvIcon env={c.env} size={18} /> {c.name}</span><b className="font-mono">{fmtTime(save.bestTimes[c.id])}</b></div>)}
           </div>
         </Panel>
         <div className="mt-5 text-center">
@@ -367,7 +436,7 @@ export function SettingsPanel({ compact = false, onChange }: { compact?: boolean
         <Toggle label="Particles & snow" value={s.particles} onChange={(v) => set({ particles: v })} />
         <Toggle label="Speed lines" value={s.speedFx} onChange={(v) => set({ speedFx: v })} />
         <Toggle label="Show FPS" value={s.showFps} onChange={(v) => set({ showFps: v })} />
-        <div className="pt-2"><Btn variant="ghost" onClick={fs}>⛶ Toggle fullscreen</Btn></div>
+        <div className="pt-2"><Btn variant="ghost" onClick={fs}><Icon name="fullscreen" size={20} /> Toggle fullscreen</Btn></div>
         {!compact && (
           <div className="pt-3 text-sm text-sky-100/90">
             <div className="text-xs font-bold tracking-widest text-sky-300/80 mb-1">CONTROLS</div>

@@ -109,3 +109,284 @@ input[type="range"] { accent-color: #5cc0ff; width: 100%; height: 28px; }
   border-radius: 9999px; backdrop-filter: blur(4px); font-family: var(--font-display);
 }
 .touch-btn.on { background: rgba(92, 192, 255, 0.7); transform: scale(0.94); }
+
+/* ---- Race HUD polish: navy / icy identity (visual only) ---- */
+.hud-chip {
+  border-color: rgba(150, 215, 255, 0.38);
+  box-shadow: 0 8px 28px rgba(0, 8, 36, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.14), inset 0 -12px 22px rgba(30, 110, 220, 0.14);
+}
+.hud-timer { color: #f2f9ff; text-shadow: 0 0 14px rgba(110, 200, 255, 0.45); }
+.pos-leader { border-color: rgba(255, 205, 90, 0.65); box-shadow: 0 8px 28px rgba(0, 8, 36, 0.5), 0 0 18px rgba(255, 180, 50, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.16); }
+.hud-toast {
+  border-radius: 9999px; background: linear-gradient(160deg, rgba(10, 28, 68, 0.55), rgba(6, 16, 42, 0.45));
+  border: 1px solid rgba(170, 220, 255, 0.28); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
+  text-shadow: 0 3px 12px rgba(0, 0, 0, 0.65), 0 0 18px rgba(90, 180, 255, 0.35);
+}
+.speedo { transition: filter .18s ease, transform .18s ease; filter: drop-shadow(0 6px 18px rgba(0, 10, 44, 0.45)); }
+.speedo-boosting { transform: scale(1.045); filter: drop-shadow(0 0 20px rgba(255, 140, 30, 0.55)); }
+.boost-meter { box-shadow: inset 0 2px 6px rgba(0, 6, 28, 0.7), 0 2px 10px rgba(0, 10, 40, 0.4); }
+.boost-active { box-shadow: inset 0 2px 6px rgba(60, 20, 0, 0.55), 0 0 16px rgba(255, 150, 40, 0.65); }
+.count-halo { text-shadow: 0 8px 40px rgba(30, 120, 255, 0.85), 0 0 90px rgba(110, 210, 255, 0.55), 0 3px 0 rgba(18, 70, 160, 0.9); }
+.go-halo { text-shadow: 0 8px 40px rgba(40, 255, 140, 0.7), 0 0 90px rgba(90, 255, 190, 0.5), 0 3px 0 rgba(8, 110, 70, 0.9); }
+.timeout-urgent { animation: timeoutPulse .6s ease-in-out infinite; border-color: rgba(255, 120, 110, 0.7); }
+@keyframes timeoutPulse { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.07); } }
+.touch-btn { box-shadow: 0 6px 20px rgba(0, 8, 36, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.18); transition: transform .08s ease, background .12s ease, box-shadow .12s ease; }
+.touch-btn.on { box-shadow: 0 0 18px rgba(110, 205, 255, 0.65), inset 0 1px 0 rgba(255, 255, 255, 0.35); }
+/* Segment ticks over the boost fill so charge level reads at a glance */
+.boost-meter { position: relative; }
+.boost-meter::after {
+  content: ""; position: absolute; inset: 0; pointer-events: none;
+  background: repeating-linear-gradient(90deg, transparent 0 calc(10% - 2px), rgba(6, 18, 48, 0.55) calc(10% - 2px) 10%);
+}
+@media (prefers-reduced-motion: reduce) {
+  .timeout-urgent, .boost-ready, .boost-ring, .speed-fx-streaks { animation: none; }
+  .speedo, .touch-btn { transition: none; }
+}
+
+/* ---- Drawn artwork tiles (SVG scenes, no emoji) ---- */
+.icon-svg { display: inline-block; vertical-align: -0.18em; flex-shrink: 0; }
+.art-tile {
+  position: relative; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0;
+  border-radius: 16px; overflow: hidden; isolation: isolate;
+  background:
+    radial-gradient(90% 70% at 25% 8%, rgba(255,255,255,0.55), transparent 55%),
+    linear-gradient(165deg, #7cc8ff 0%, #2b86ee 52%, #123a7d 100%);
+  border: 1px solid rgba(190,228,255,0.65);
+  box-shadow: 0 6px 16px rgba(0,16,52,0.45), inset 0 1px 0 rgba(255,255,255,0.65), inset 0 -10px 18px rgba(6,30,80,0.35);
+}
+.art-tile::before { /* distant peaks */
+  content: ""; position: absolute; inset: auto 0 16% 0; height: 46%; z-index: 0;
+  background: linear-gradient(160deg, rgba(232,244,255,0.5), rgba(160,210,255,0.12));
+  clip-path: polygon(0 100%, 22% 30%, 38% 72%, 58% 12%, 76% 62%, 100% 26%, 100% 100%);
+}
+.art-tile::after { /* snow ground */
+  content: ""; position: absolute; left: -10%; right: -10%; bottom: -18%; height: 42%; z-index: 0;
+  background: radial-gradient(60% 100% at 30% 0%, #ffffff, #cfeaff 72%, rgba(207,234,255,0));
+  border-radius: 50%;
+}
+.art-tile > svg { position: relative; z-index: 1; filter: drop-shadow(0 3px 5px rgba(4,24,64,0.45)); }
+.menu-btn .art-tile { margin-right: 0.15rem; }
+@media (max-width: 420px) { .menu-btn .art-tile { width: 44px !important; height: 44px !important; border-radius: 13px; } }
+.legend-dot { display: inline-block; width: 10px; height: 10px; border-radius: 9999px; vertical-align: -1px; margin-right: 3px; border: 1.5px solid rgba(255,255,255,0.85); box-shadow: 0 1px 4px rgba(0,10,40,0.5); }
+.item-art { display: block; width: 100%; height: 100%; }
+.tab-art { display: inline-flex; vertical-align: -5px; margin-right: 5px; }
+
+/* ---- Phase 2 reference redesign: HUD corners + lodge menu ---- */
+.hud-clean { filter: drop-shadow(0 2px 10px rgba(0,14,44,.35)); }
+.hud-label { font-family: var(--font-display); font-weight: 800; letter-spacing: .3em; font-size: 12px; color: rgba(234,247,255,.92); text-shadow: 0 2px 8px rgba(0,16,52,.85); }
+.speedo { position: relative; }
+.boost-wrap { width: min(38vw, 340px); }
+.boost-compact { width: min(30vw, 230px); }
+.boost-segs {
+  position: relative; height: 16px; margin-top: 5px; overflow: hidden;
+  transform: skewX(-18deg); border-radius: 3px;
+  background: rgba(8,26,58,.55); border: 1px solid rgba(140,225,255,.5);
+  box-shadow: 0 0 14px rgba(30,190,255,.35), inset 0 2px 6px rgba(0,8,32,.7);
+}
+.boost-segs-fill {
+  height: 100%; transition: width .1s linear;
+  background: linear-gradient(90deg, #0e9be8, #22d3ee 55%, #a5f3fc);
+  box-shadow: 0 0 18px rgba(34,211,238,.9), inset 0 2px 3px rgba(255,255,255,.75);
+}
+.boost-segs-gaps { position: absolute; inset: 0; background: repeating-linear-gradient(90deg, transparent 0 calc(20% - 4px), rgba(4,16,42,.85) calc(20% - 4px) 20%); }
+.boost-segs-ready { animation: boostSegPulse 1s ease-in-out infinite; }
+.boost-segs-on .boost-segs-fill { background: linear-gradient(90deg, #22d3ee, #a5f3fc 60%, #ffffff); box-shadow: 0 0 26px rgba(120,235,255,1), inset 0 2px 3px #fff; }
+@keyframes boostSegPulse { 0%,100% { box-shadow: 0 0 12px rgba(34,211,238,.55); } 50% { box-shadow: 0 0 26px rgba(34,211,238,.95); } }
+.toast-stack { display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
+.toast-chip {
+  display: inline-flex; align-items: center; gap: 8px; padding: 6px 14px 6px 10px; border-radius: 8px;
+  font-size: 15px; color: #f2f9ff; max-width: 72vw;
+  background: linear-gradient(100deg, rgba(10,24,52,.78), rgba(10,24,52,.42));
+  border: 1px solid rgba(170,220,255,.35); border-left: 3px solid #22d3ee;
+  backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+  box-shadow: 0 6px 20px rgba(0,10,40,.45); text-shadow: 0 2px 8px rgba(0,10,40,.8);
+}
+.toast-chip-good { border-left-color: #ffd23d; color: #fff3cf; }
+.toast-chip-bad { border-left-color: #ff6b5e; color: #ffe1dc; }
+.toast-chip-live { animation: toastLive 1.6s ease-in-out infinite; }
+@keyframes toastLive { 0%,100% { box-shadow: 0 6px 20px rgba(0,10,40,.45), 0 0 0 rgba(34,211,238,0); } 50% { box-shadow: 0 6px 20px rgba(0,10,40,.45), 0 0 16px rgba(34,211,238,.55); } }
+.minimap { width: clamp(104px, 15vw, 168px); aspect-ratio: 1; border-radius: 9999px; filter: drop-shadow(0 8px 24px rgba(0,10,44,.5)); }
+
+/* lodge menu */
+.lodge-backdrop { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
+.lodge-scrim { position: absolute; inset: 0; background: linear-gradient(90deg, rgba(6,14,34,.55), transparent 46%, rgba(20,10,2,.28)), linear-gradient(0deg, rgba(10,6,2,.5), transparent 34%); }
+.mountain-logo { filter: drop-shadow(0 4px 16px rgba(0,10,40,.45)); }
+.glass-pill {
+  display: inline-flex; align-items: center; gap: 6px; padding: 7px 14px; border-radius: 9999px; color: #eaf7ff;
+  background: linear-gradient(160deg, rgba(16,36,78,.72), rgba(8,20,48,.66)); border: 1px solid rgba(170,220,255,.35);
+  backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); box-shadow: 0 8px 24px rgba(0,8,36,.45), inset 0 1px 0 rgba(255,255,255,.16);
+}
+.glass-pill-btn { cursor: pointer; padding: 8px 10px; transition: transform .12s ease, filter .15s ease; }
+.glass-pill-btn:hover { transform: translateY(-2px); filter: brightness(1.2); }
+.glass-panel {
+  border-radius: 14px; color: #eaf7ff;
+  background: linear-gradient(160deg, rgba(12,28,62,.78), rgba(8,18,42,.72));
+  border: 1px solid rgba(170,220,255,.3); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+  box-shadow: 0 12px 36px rgba(0,8,36,.5), inset 0 1px 0 rgba(255,255,255,.14);
+}
+.stat-track { flex: 1; height: 7px; border-radius: 9999px; background: rgba(10,30,70,.8); border: 1px solid rgba(150,215,255,.25); overflow: hidden; }
+.stat-fill { display: block; height: 100%; border-radius: 9999px; background: linear-gradient(90deg, #0e9be8, #22d3ee, #a5f3fc); box-shadow: 0 0 10px rgba(34,211,238,.7); }
+.outfit-tile {
+  display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 8px 6px 6px; border-radius: 12px; cursor: pointer; flex: 1; min-width: 0;
+  background: linear-gradient(165deg, rgba(24,52,110,.65), rgba(10,26,58,.6)); border: 1.5px solid rgba(150,215,255,.28); color: #eaf7ff;
+  transition: transform .12s ease, border-color .15s ease, box-shadow .15s ease;
+}
+.outfit-tile:hover { transform: translateY(-2px); border-color: rgba(170,230,255,.7); }
+.outfit-tile-active { border-color: #22d3ee; box-shadow: 0 0 0 1px #22d3ee, 0 0 18px rgba(34,211,238,.55); background: linear-gradient(165deg, rgba(14,80,130,.75), rgba(10,40,84,.7)); }
+.outfit-tile-name { font-size: 10px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: rgba(220,242,255,.85); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+.menu-btn {
+  background: linear-gradient(100deg, rgba(12,30,70,.8), rgba(12,30,70,.38));
+  border: 1px solid rgba(170,220,255,.32); border-left: 4px solid rgba(124,200,255,.85);
+  backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+  box-shadow: 0 8px 26px rgba(0,8,36,.42), inset 0 1px 0 rgba(255,255,255,.14);
+}
+.menu-btn:hover:not(:disabled) { background: linear-gradient(100deg, rgba(30,80,170,.88), rgba(16,46,104,.5)); border-left-color: #22d3ee; }
+.menu-btn-sub { font-family: var(--font-body); font-size: 11px; font-weight: 400; text-transform: none; letter-spacing: normal; color: rgba(205,235,255,.78); }
+.menu-btn-primary {
+  background: linear-gradient(100deg, #0e9be8, #22d3ee 70%, #67e8f9); color: #03263d; border-color: rgba(200,245,255,.9); border-left-color: #e0faff;
+  box-shadow: 0 10px 32px rgba(20,180,255,.55), 0 0 22px rgba(34,211,238,.45), inset 0 1px 0 rgba(255,255,255,.7);
+}
+.menu-btn-primary:hover:not(:disabled) { background: linear-gradient(100deg, #14b8f5, #38e0f5 70%, #8ff2ff); border-left-color: #fff; }
+.menu-btn-primary .menu-btn-sub { color: rgba(3,44,70,.75); }
+@media (max-width: 640px) {
+  .toast-chip { font-size: 12.5px; padding: 5px 10px 5px 8px; }
+  .boost-wrap { width: min(52vw, 300px); }
+  .hud-label { font-size: 10px; letter-spacing: .24em; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .boost-segs-ready, .toast-chip-live { animation: none; }
+}
+
+/* ---- Phase 3B: menu fits every viewport + mobile HUD ---- */
+/* Vista stays put while the menu column scrolls on short/portrait screens */
+.lodge-backdrop { position: fixed; inset: 0; z-index: 0; }
+.lodge-scrim { background: linear-gradient(90deg, rgba(6,14,34,.42), transparent 44%, rgba(20,10,2,.18)), linear-gradient(0deg, rgba(10,6,2,.38), transparent 30%); }
+.menu-root { scrollbar-width: thin; }
+.menu-grid { flex: 1 0 auto; min-height: 0; }
+.menu-col .menu-btn { min-width: 0; }
+.menu-col .menu-btn > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Short desktop / laptop (incl. 1280x720): compact so SETTINGS+STATS fit */
+@media (max-height: 860px) {
+  .menu-top { padding: 12px 24px 4px; }
+  .menu-top .mountain-logo svg { width: 168px; }
+  .menu-top .mountain-logo > div { font-size: 40px; }
+  .menu-top .mountain-logo > div:last-child { font-size: 11px; margin-top: 2px; }
+  .menu-grid { gap: 16px; padding-bottom: 16px; align-items: end; }
+  .menu-col { gap: 8px; }
+  .menu-col .menu-btn { padding: 8px 16px; font-size: 24px; }
+  .menu-col .menu-btn .art-tile { width: 44px !important; height: 44px !important; border-radius: 13px; }
+  .menu-col .menu-btn-sub { margin-top: 2px; }
+  .menu-side { gap: 10px; }
+  .menu-side .glass-panel { padding: 12px 16px; }
+  .menu-outfit .outfit-tile { padding: 6px 4px 4px; }
+  .menu-outfit .outfit-tile svg { width: 36px; height: 36px; }
+}
+/* Phone portrait: one column, compact buttons, stats/outfit below (scrolls) */
+@media (max-width: 640px) {
+  .menu-top { padding: 12px 16px 2px; }
+  .menu-top .mountain-logo svg { width: 132px; }
+  .menu-top .mountain-logo > div { font-size: 34px; }
+  .menu-grid { gap: 14px; padding: 8px 16px 18px; align-items: start; }
+  .menu-col, .menu-side { max-width: none; }
+  .menu-col { gap: 8px; }
+  .menu-col .menu-btn { padding: 8px 14px; font-size: 23px; }
+  .menu-col .menu-btn .art-tile { width: 42px !important; height: 42px !important; }
+  .menu-col .grid .menu-btn { font-size: 19px; padding: 8px 10px; }
+  .menu-col .grid .menu-btn .art-tile { width: 34px !important; height: 34px !important; }
+  .menu-side .glass-panel { padding: 12px 14px; }
+}
+/* Short landscape (phones 844x390, small windows): two columns, all visible */
+@media (max-height: 560px) and (min-width: 600px) {
+  .menu-top { padding: 8px 20px 0; }
+  .menu-top .mountain-logo svg { width: 104px; }
+  .menu-top .mountain-logo > div { font-size: 28px; }
+  .menu-top .mountain-logo > div:last-child { display: none; }
+  .menu-grid { grid-template-columns: minmax(280px, 380px) 1fr minmax(240px, 320px); gap: 14px; padding: 4px 20px 12px; align-items: end; }
+  .menu-spacer { display: block; }
+  .menu-col { gap: 6px; }
+  .menu-col .menu-btn { padding: 5px 12px; font-size: 20px; }
+  .menu-col .menu-btn .art-tile { width: 34px !important; height: 34px !important; border-radius: 10px; }
+  .menu-col .menu-btn-sub { display: none; }
+  .menu-side { gap: 8px; }
+  .menu-side .glass-panel { padding: 9px 13px; }
+  .menu-stats .space-y-1\.5 { margin-top: 4px; }
+  .menu-mods, .menu-xp { display: none; }
+  .menu-outfit .outfit-tile svg { width: 28px; height: 28px; }
+  .menu-outfit > div:first-child { font-size: 15px; margin-bottom: 4px; }
+  .glass-pill { padding: 5px 11px; }
+}
+/* Very short + narrow: keep scrolling graceful, never clip the top */
+@media (max-height: 560px) and (max-width: 599px) {
+  .menu-top .mountain-logo svg { width: 96px; }
+  .menu-top .mountain-logo > div { font-size: 26px; }
+  .menu-col .menu-btn-sub { display: none; }
+}
+
+/* Race HUD positioning (was inline Tailwind; classes allow small-screen fixes) */
+.speedo-lg { width: 196px; }
+.speedo-sm { width: 132px; }
+.hud-speedo-wrap { left: 12px; bottom: 12px; }
+.hud-speedo-wrap.hud-touch { left: 8px; bottom: 128px; }
+.hud-boost-wrap { left: 50%; transform: translateX(-50%); bottom: 16px; }
+.hud-boost-wrap.hud-touch { bottom: 128px; }
+@media (min-width: 641px) {
+  .hud-speedo-wrap { left: 24px; bottom: 20px; }
+  .hud-speedo-wrap.hud-touch { left: 8px; bottom: 128px; }
+  .hud-boost-wrap { bottom: 24px; }
+  .hud-boost-wrap.hud-touch { bottom: 128px; }
+}
+/* Phone portrait HUD: speedo shrinks, boost moves bottom-right (minimap is
+   hidden here), nothing overlaps POS/TIME or the touch pads */
+@media (max-width: 640px) {
+  .speedo-lg { width: 118px; }
+  .speedo-sm { width: 104px; }
+  .spd-num { font-size: 36px !important; }
+  .hud-pos-num { font-size: 36px !important; }
+  .hud-time-num { font-size: 28px !important; }
+  .hud-time { right: 60px; }
+  .hud-boost-wrap { left: auto; right: 12px; transform: none; bottom: 14px; }
+  .hud-boost-wrap .boost-wrap { width: min(46vw, 200px); }
+  .hud-boost-wrap.hud-touch { bottom: 150px; right: 12px; }
+  .hud-speedo-wrap.hud-touch { bottom: 118px; }
+  .hud-toasts { top: 30%; }
+  .toast-chip { max-width: 62vw; }
+}
+/* Short landscape HUD (844x390): shrink corners so toast/speedo/boost clear */
+@media (max-height: 500px) {
+  .speedo-lg { width: 126px; }
+  .speedo-sm { width: 108px; }
+  .spd-num { font-size: 38px !important; }
+  .hud-pos-num { font-size: 34px !important; }
+  .hud-time-num { font-size: 27px !important; }
+  .hud-topleft { top: 8px; left: 14px; }
+  .hud-time { top: 8px; }
+  .hud-toasts { top: 36%; left: 14px; }
+  .minimap { width: 94px; }
+  .hud-minimap-wrap { bottom: 10px; right: 14px; }
+  .hud-speedo-wrap { left: 14px; bottom: 8px; }
+  .hud-speedo-wrap.hud-touch { bottom: 116px; }
+  .hud-boost-wrap { bottom: 10px; }
+  .hud-boost-wrap .boost-wrap { width: min(32vw, 270px); }
+  .hud-boost-wrap.hud-touch { bottom: 116px; }
+}
+
+/* Phase 3B fixes from screenshot review */
+.menu-top .mountain-logo > div { white-space: nowrap; }
+@media (max-height: 860px) {
+  .menu-col .grid .menu-btn { font-size: 20px; padding: 7px 12px; }
+  .menu-col .grid .menu-btn .art-tile { width: 36px !important; height: 36px !important; }
+}
+@media (max-width: 640px) {
+  .menu-top .mountain-logo > div { font-size: 29px; }
+  .menu-top .mountain-logo > div:last-child { font-size: 10px; letter-spacing: .3em; }
+  /* boost bar centred above the touch pads, clear of BOOST/JUMP buttons */
+  .hud-boost-wrap.hud-touch { left: 50%; right: auto; transform: translateX(-50%); bottom: 206px; }
+}
+@media (max-height: 500px) and (max-width: 640px) {
+  .hud-boost-wrap.hud-touch { bottom: 150px; }
+}
+@media (max-width: 640px) {
+  .menu-col .grid .menu-btn { font-size: 16px; padding: 7px 8px; gap: .45rem; }
+  .menu-col .grid .menu-btn .art-tile { width: 30px !important; height: 30px !important; }
+}

@@ -1,0 +1,6 @@
+tower = cyl(r=0.32, h=11) | move(0,0,5.5) | mat("steel", color=(0.35,0.4,0.48), roughness=0.45)
+arm = box(7.5,0.35,0.35) | move(0,0,10.8) | mat("steel2", color=(0.35,0.4,0.48), roughness=0.45)
+wheelL = cyl(r=0.55, h=0.22) | rot(90,0,0) | move(-3.4,0,10.35) | mat("wheel", color=(0.15,0.16,0.2), roughness=0.6)
+wheelR = cyl(r=0.55, h=0.22) | rot(90,0,0) | move(3.4,0,10.35) | mat("wheel2", color=(0.15,0.16,0.2), roughness=0.6)
+base = box(2.2,2.2,0.8) | move(0,0,0.4) | mat("concrete", color=(0.55,0.57,0.6), roughness=0.95)
+snowcap = box(2.35,2.35,0.28) | move(0,0,0.92) | mat("snow", color=(0.96,0.98,1.0), roughness=0.6)

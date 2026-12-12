@@ -1,0 +1,6 @@
+arch = arc_tube(center=(0,0,7), rx=6, rz=3.4, start=0, end=180, r=0.62) | mat("archblue", color=(0.04,0.32,0.95), roughness=0.35)
+legL = cyl(r=0.62, h=7) | move(-6,0,3.5) | mat("legblue", color=(0.04,0.32,0.95), roughness=0.35)
+legR = cyl(r=0.62, h=7) | move(6,0,3.5) | mat("legblue2", color=(0.04,0.32,0.95), roughness=0.35)
+footL = cyl(r=1.0, h=0.6) | move(-6,0,0.3) | mat("footblue", color=(0.03,0.22,0.75), roughness=0.4)
+footR = cyl(r=1.0, h=0.6) | move(6,0,0.3) | mat("footblue2", color=(0.03,0.22,0.75), roughness=0.4)
+banner = box(8.4,0.28,1.7) | move(0,-0.75,9.3) | mat("banner", color=(0.05,0.3,0.9), roughness=0.45)
