@@ -340,3 +340,63 @@
 - Remaining: final report delivery + new branch/PR off main (Amrit approval,
   parent handles); SFX/FP feel/real-GPU + real-device touch check his; spray
   soft in stills. Schedule stays armed until delivered + PR updated.
+
+## Resume-check QA round 9 (2026-12-13 15:25 +0545 cron)
+- Stalled ~1h45 after round 8, no active agents, final report/PR still pending
+  Amrit approval. Tackled last visual gap: spray soft/invisible in stills vs
+  target's shaded crystalline carve spray.
+- Root causes (visual only; physics/sim/AI/save untouched): (1) spray emitted
+  near-stationary, so plume fell behind the ~3.4 m chase camera in ~0.14 s;
+  (2) white mist sprites 1.4-3.4 m wide = soft aura, no contrast on white snow;
+  (3) Sprays.update z-drag statement was swallowed by a trailing comment.
+- Fix (race.ts/scenery.ts): particles carry 60-82% of skier forward speed,
+  lower arc, mist sprites 0.36-0.86 m, ~55% dense blue-shadow grains
+  (0.16-0.38 m, alpha 0.9, tight expansion), harder fragment core, emission
+  rate up (v*3.4 + slide*8.5 + boost 170), z-drag restored. Chunk experiment
+  (bigger/longer-lived/boost-roost) produced floating boulders in proof shots
+  and was reverted to smaller/shorter/carve-only chunks.
+- Proof screenshots/prod-spray-r9-{carve,boost}.png (1280x720, in-game,
+  scripts/shot-spray-r9.mjs): blue grains read at ski level/sides, no boulders,
+  no aura, pageerrors []. Honest: still modest in headless stills (dt clamp +
+  24/frame emit cap understates 60 fps motion); real-GPU feel is Amrit's check.
+- Verify: typecheck PASS, build PASS 1,845.87kB gzip 464.84kB,
+  playable/index.html == dist md5 691b3eb1f5e3fd9779de64a570346d6a,
+  simtest PASS md5 6cd940f6d15b2bb7ecf2d4a57487dba0 (physics lock held),
+  NO_JOLT, NO_LAP. No GitHub push (approval tap required).
+- Remaining: final report delivery + new branch/PR off main (Amrit approval,
+  parent handles); SFX/FP/spray feel + real-GPU/real-device check his.
+  Schedule stays armed until delivered + PR updated.
+
+## Performance round (2026-12-13, Amrit playtest: slow load/clicks, not smooth)
+- Profiled first (scripts/perf-load.mjs, headless SwiftShader + CPU throttle):
+  Play visible 5307ms (7394 @4x), long tasks to 4.6s; click handlers 0-2ms
+  sync but 2-frame wait 5.5s (lobby frame cost); race 552 draw calls,
+  1042 geometries, 75 programs.
+- Load: async Google Fonts (was render-blocking), inline boot splash,
+  lobby built after menu paint on idle + staged courtyard construction
+  (7 idle stages, same rng/scene), compileAsync shader warm-up (lobby+race),
+  GLB name/precision prune (-35KB src), staggered GLB parses (lobby 10,
+  world 14, one per 40-50ms slot), race construction deferred 2 frames
+  behind loading overlay. Play visible 440ms (1193 @4x), FCP ~340ms,
+  heap 40->15MB at load. Bundle 1845.87->1815.03kB gzip 464.84->453.92kB.
+- Clicks: skier setLook cache (skip rebuild when unchanged), garage/App
+  rebuild deferred 1 frame with stale-cancel, backdrop-blur 14/12px->6px
+  (panels ~80% opaque, look unchanged in screenshots), full-screen dim
+  blur removed. Sync handler still 0-2ms; frame wait ~5.5s->~4.1s headless
+  (SwiftShader floor; real GPU far lower).
+- Frame: skier static meshes merged per rig group by material + material
+  cache (boot excluded, animated) -> race draw calls 552->309-318 (-44%),
+  geometries 1042->585-623; lobby 30fps menu pacing (garage drag 60),
+  lobby shadow map every 3rd frame, race shadow every 2nd frame, lobby
+  DPR cap medium 1.3->1.15, HUD Speedo/Boost/Pos memoized on rendered
+  fields, minimap geometry memoized, per-frame Vector3 alloc removed.
+  DPR dynamic scaler untouched (no blur regression).
+- Verify: typecheck PASS, build PASS 1815.03kB gzip 453.92kB,
+  playable==dist md5 32495816ffd01917bd4215255e740bd8, simtest PASS md5
+  6cd940f6d15b2bb7ecf2d4a57487dba0 (physics lock held), NO_JOLT, no laps,
+  screenshots perf-{lobby,garage,race,mobile}.png visually checked
+  (look unchanged), pageerrors []. No GitHub push (parent handles).
+- Honest: headless SwiftShader frame ms (seconds) is a software-raster
+  floor, not a real-GPU claim; remaining load long task ~3s headless is
+  first-render shader compile in SwiftShader. Real-device smoothness is
+  Amrit's check; if still slow, next lever is quality default auto-detect.

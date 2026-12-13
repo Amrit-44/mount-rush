@@ -241,7 +241,7 @@ export class Race {
   phase: 'countdown' | 'racing' | 'finished' = 'countdown'; clock = 0; raceTime = 0; countT = -3.2; lastCount = 4; goT = 0;
   paused = false; disposed = false; ended = false; raf = 0; last = 0; acc = 0; hudT = 0; time = 0;
   toasts: { id: number; slot: number; text: string; kind: string; t: number }[] = []; toastId = 1;
-  fps = 60; frameDt = 0.016; fpsAcc = 0; fpsN = 0; dynScale = 1; dynFloor = 0.75; baseRatio = 1;
+  fps = 60; frameDt = 0.016; private frameN = 0; private fwdTmp = new THREE.Vector3(); fpsAcc = 0; fpsN = 0; dynScale = 1; dynFloor = 0.75; baseRatio = 1;
   private dynLow = 0; private dynHigh = 0; private dynCooldown = 0; private dynWarmup = 4; // dynamic-resolution hysteresis state
   endClock = 0; versusTimeout: number | null = null;
   sens = 1; maxSpeed = 0; viewW = 1; viewH = 1; resizeObs: ResizeObserver | null = null;
@@ -268,6 +268,7 @@ export class Race {
     this.renderer.toneMappingExposure = 1.08; // golden-hour grade: warm highlights, ACES roll-off
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.shadowMap.enabled = this.q.shadows; this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.autoUpdate = false; this.renderer.shadowMap.needsUpdate = true; // refreshed every 2nd frame in render()
     this.renderer.setClearColor(0xd9e4f2);
     this.scene.fog = new THREE.FogExp2(0xd8e2f0, env.fogDensity * 0.68); // pale warm haze, mountains stay layered
     this.scene.add(new THREE.HemisphereLight(0xeaf2ff, 0x9a8a76, env.hemiInt * 1.0)); // warm snow bounce from below
@@ -384,6 +385,10 @@ export class Race {
 
   start() {
     this.last = performance.now();
+    // Warm shader compilation during the countdown overlay instead of
+    // hitching on the first rendered frame.
+    const cam = this.locals[0]?.rig.cam;
+    if (cam) this.renderer.compileAsync?.(this.scene, cam).catch(() => { /* first frame compiles */ });
     const loop = (now: number) => {
       if (this.disposed) return;
       this.raf = requestAnimationFrame(loop);
@@ -721,6 +726,7 @@ export class Race {
   }
 
   private render() {
+    if (++this.frameN % 2 === 0) this.renderer.shadowMap.needsUpdate = true;
     const r = this.renderer, n = this.locals.length, W = this.viewW, H = this.viewH;
     const pr = r.getPixelRatio();
     r.setScissorTest(n > 1);
@@ -740,8 +746,8 @@ export class Race {
       l.snow.setCamera(l.rig.cam, this.time, h * pr);
       // snowfall streaks with speed: base wind up to ~2.5x at top speed, +0.5x on boost
       l.snow.setWind(l.wind * (1 + clamp(sim.v / 45, 0, 1.5) + (sim.boosting || sim.padT > 0 ? 0.5 : 0)));
-      { const fwd = new THREE.Vector3(); l.rig.cam.getWorldDirection(fwd);
-        l.streaks.update(this.paused ? 0 : this.frameDt, l.rig.cam.position, fwd, clamp(sim.v / 45, 0, 1.3), sim.boosting || sim.padT > 0); }
+      l.rig.cam.getWorldDirection(this.fwdTmp);
+      l.streaks.update(this.paused ? 0 : this.frameDt, l.rig.cam.position, this.fwdTmp, clamp(sim.v / 45, 0, 1.3), sim.boosting || sim.padT > 0);
       void cp;
       r.render(this.scene, l.rig.cam);
     });

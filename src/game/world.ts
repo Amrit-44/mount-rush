@@ -175,14 +175,22 @@ export class World {
     this.buildProps();
     // Sculta models load async; procedural fallbacks render until ready, then
     // new chunks use the Sculta arch/chalet (existing chunks keep fallback).
+    // Stagger GLB parses (one per ~50ms slot): 14 models decoding in the
+    // same task as race start was a multi-hundred-ms freeze. Procedural
+    // fallbacks cover until each model lands; countdown hides the wait.
     const loader = new GLTFLoader();
-    loader.loadAsync(SCULTA_ARCH).then((g) => { this.scultaArch = g.scene; }).catch(() => { /* fallback stays */ });
-    loader.loadAsync(SCULTA_CHALET).then((g) => { this.scultaChalet = g.scene; }).catch(() => { /* fallback stays */ });
-    loader.loadAsync(SCULTA_LIFT).then((g) => { this.scultaLift = g.scene; }).catch(() => { /* optional decor */ });
-    loader.loadAsync(SCULTA_GONDOLA).then((g) => { this.scultaGondola = g.scene; }).catch(() => { /* optional decor */ });
-    loader.loadAsync(SCULTA_ROCK).then((g) => { this.scultaRock = g.scene; }).catch(() => { /* optional decor */ });
+    let queue = Promise.resolve();
+    const load = (url: string, set: (g: THREE.Group) => void) => {
+      queue = queue.then(() => new Promise<void>((r) => setTimeout(r, 50)));
+      queue.then(() => loader.loadAsync(url)).then((g) => set(g.scene)).catch(() => { /* fallback stays */ });
+    };
+    load(SCULTA_ARCH, (g) => { this.scultaArch = g; });
+    load(SCULTA_CHALET, (g) => { this.scultaChalet = g; });
+    load(SCULTA_LIFT, (g) => { this.scultaLift = g; });
+    load(SCULTA_GONDOLA, (g) => { this.scultaGondola = g; });
+    load(SCULTA_ROCK, (g) => { this.scultaRock = g; });
     for (const [k, url] of [['signpost', SCULTA_SIGNPOST], ['lamp', SCULTA_LAMP], ['snowcannon', SCULTA_SNOWCANNON], ['benchrack', SCULTA_BENCHRACK], ['flagpole', SCULTA_FLAGPOLE], ['barrier', SCULTA_BARRIER], ['liftstation', SCULTA_LIFTSTATION], ['trailmarker', SCULTA_TRAILMARKER], ['gatepanel', SCULTA_GATEPANEL]] as const)
-      loader.loadAsync(url).then((g) => { this.scultaProps[k] = g.scene; }).catch(() => { /* procedural fallback stays */ });
+      load(url, (g) => { this.scultaProps[k] = g; });
   }
 
   private buildProps() {

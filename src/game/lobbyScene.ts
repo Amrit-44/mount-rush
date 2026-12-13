@@ -22,6 +22,7 @@ const FOCUS: Record<LobbyFocus, { y: number; dist: number }> = {
 // Deterministic rng so the courtyard is identical every visit.
 function rng(seed: number) { let a = seed >>> 0; return () => { a |= 0; a = (a + 0x6d2b79f5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
 
+const CABIN_A = new THREE.Vector3(13.5, 8.6, -19), CABIN_B = new THREE.Vector3(34, 13.5, -34);
 const M4 = (x = 0, y = 0, z = 0, rx = 0, ry = 0, rz = 0, sx = 1, sy = sx, sz = sx) =>
   new THREE.Matrix4().compose(new THREE.Vector3(x, y, z), new THREE.Quaternion().setFromEuler(new THREE.Euler(rx, ry, rz)), new THREE.Vector3(sx, sy, sz));
 
@@ -82,7 +83,7 @@ export class LobbyScene {
   dragging = false;
   private mode: LobbyMode = 'menu';
   private focus: LobbyFocus = 'all';
-  private running = true; private disposed = false;
+  private running = true; private disposed = false; private frameN = 0; private lastRender = 0;
   private raf = 0; private last = 0; private time = 0;
   private shift = 0; private viewW = 1; private viewH = 1;
   private yawOff = 0; private yawVel = 0; private auto = 0; private zoomMul = 1;
@@ -101,8 +102,9 @@ export class LobbyScene {
 
   constructor(public canvas: HTMLCanvasElement, look: Look, build?: CharacterBuild, char?: CharacterVisuals) {
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.15));
     this.renderer.shadowMap.enabled = true; this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.autoUpdate = false; this.renderer.shadowMap.needsUpdate = true; // static sun: refreshed every 3rd frame in frame()
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping; this.renderer.toneMappingExposure = 1.12;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.scene.fog = new THREE.FogExp2(0xc4d6f0, 0.0034);
@@ -145,24 +147,33 @@ export class LobbyScene {
     const R = rng(20261212);
 
     this.buildGround(solid, R);
-    this.buildMountains(solid, R);
-    this.buildChalet(solid, glow, M4(-11.5, 0, -13.5, 0, 0.5, 0), 1.18, 0x8a5a34);
-    this.buildChalet(solid, glow, M4(13, 0, -17, 0, -0.42, 0), 0.98, 0x7c4f2c);
-    this.buildChalet(solid, glow, M4(-19, 0, -21, 0, 0.9, 0), 0.8, 0x96683c);
-    this.buildChalet(solid, glow, M4(21, 0, -24, 0, -0.8, 0), 0.72, 0x845631);
-    this.buildArch(solid, glow);
-    this.buildFences(solid);
-    this.buildRack(solid);
-    this.buildProps(solid, glow, R);
-    this.buildLift(solid);
-    const solidMesh = solid.build(std); this.scene.add(solidMesh); this.disposables.push(solidMesh.geometry);
-    const glowMesh = glow.build(glowMat); glowMesh.castShadow = false; this.scene.add(glowMesh); this.disposables.push(glowMesh.geometry);
-
-    this.buildPines(R);
-    this.buildFlags();
-    this.buildCabins();
-    this.buildSmoke();
-    this.buildSnowfall(R);
+    // Staged construction: the courtyard fills in over the next idle slots
+    // instead of one multi-second synchronous build freezing the menu.
+    // Stage order keeps the rng sequence (and thus the scene) identical.
+    const stages: (() => void)[] = [
+      () => { this.buildMountains(solid, R); },
+      () => {
+        this.buildChalet(solid, glow, M4(-11.5, 0, -13.5, 0, 0.5, 0), 1.18, 0x8a5a34);
+        this.buildChalet(solid, glow, M4(13, 0, -17, 0, -0.42, 0), 0.98, 0x7c4f2c);
+        this.buildChalet(solid, glow, M4(-19, 0, -21, 0, 0.9, 0), 0.8, 0x96683c);
+        this.buildChalet(solid, glow, M4(21, 0, -24, 0, -0.8, 0), 0.72, 0x845631);
+      },
+      () => { this.buildArch(solid, glow); this.buildFences(solid); this.buildRack(solid); },
+      () => { this.buildProps(solid, glow, R); this.buildLift(solid); },
+      () => {
+        const solidMesh = solid.build(std); this.scene.add(solidMesh); this.disposables.push(solidMesh.geometry);
+        const glowMesh = glow.build(glowMat); glowMesh.castShadow = false; this.scene.add(glowMesh); this.disposables.push(glowMesh.geometry);
+        this.renderer.shadowMap.needsUpdate = true;
+      },
+      () => { this.buildPines(R); this.renderer.shadowMap.needsUpdate = true; },
+      () => { this.buildFlags(); this.buildCabins(); this.buildSmoke(); this.buildSnowfall(R); this.loadScultaProps(); },
+    ];
+    const runStage = (i: number) => {
+      if (this.disposed || i >= stages.length) return;
+      stages[i]();
+      if (i + 1 < stages.length) setTimeout(() => runStage(i + 1), 30);
+    };
+    setTimeout(() => runStage(0), 30);
 
     // ---- showcase podium + skier
     const podMat = new THREE.MeshStandardMaterial({ color: 0x14264d, roughness: 0.45, metalness: 0.15 });
@@ -182,14 +193,23 @@ export class LobbyScene {
     this.model.root.position.y = 0.25;
     this.scene.add(this.model.root);
 
-    this.loadScultaProps();
     window.addEventListener('resize', this.onResize);
     this.resize();
     this.last = performance.now();
+    // Compile shaders asynchronously (parallel compile where available) so
+    // the first frame doesn't freeze the menu for seconds on modest GPUs.
+    this.renderer.compileAsync?.(this.scene, this.cam).catch(() => { /* first frame compiles */ });
     const loop = (t: number) => {
       if (this.disposed) return;
       this.raf = requestAnimationFrame(loop);
-      if (this.running && !document.hidden) this.frame(t); else this.last = t;
+      if (!this.running || document.hidden) { this.last = t; return; }
+      // Frame pacing: the lobby orbit is slow — 30 fps is imperceptible and
+      // halves GPU/compositor work, keeping clicks and scrolling smooth.
+      // Garage drag stays at display rate for direct manipulation feel.
+      const minGap = this.dragging ? 0 : 1000 / 30 - 1;
+      if (t - this.lastRender < minGap) return;
+      this.lastRender = t;
+      this.frame(t);
     };
     this.raf = requestAnimationFrame(loop);
   }
@@ -567,8 +587,11 @@ export class LobbyScene {
    *  a load fails. Podium swaps in and lifts the skier to its snow top. */
   private loadScultaProps() {
     const loader = new GLTFLoader();
+    let queue = Promise.resolve();
     const place = (url: string, x: number, z: number, rotY: number, scale = 1, onLoad?: (g: THREE.Group) => void) => {
-      loader.loadAsync(url).then((g) => {
+      // Stagger parses: 10 GLBs decoding in one task = a visible freeze.
+      queue = queue.then(() => new Promise<void>((r) => setTimeout(r, 40)));
+      queue.then(() => loader.loadAsync(url)).then((g) => {
         if (this.disposed) return;
         const obj = g.scene;
         obj.position.set(x, 0, z); obj.rotation.y = rotY; obj.scale.setScalar(scale);
@@ -601,7 +624,7 @@ export class LobbyScene {
   zoom(dy: number) { if (!Number.isFinite(dy)) return; this.zoomMul = clamp(this.zoomMul * (dy > 0 ? 1.09 : 0.92), 0.62, 1.5); }
   resetView() { this.yawOff = 0; this.yawVel = 0; this.zoomMul = 1; }
   setQuality(q: 'low' | 'medium' | 'high', shadows: boolean, resScale = 1) {
-    const cap = q === 'low' ? 1 : q === 'medium' ? 1.3 : 1.6;
+    const cap = q === 'low' ? 1 : q === 'medium' ? 1.15 : 1.5;
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, cap) * clamp(resScale, 0.5, 1));
     this.sunLight.castShadow = shadows && q !== 'low';
     if (this.snow) this.snow.visible = q !== 'low';
@@ -658,7 +681,7 @@ export class LobbyScene {
     this.cam.lookAt(0, this.lookY, 0);
 
     // ambient animation
-    this.ringMat.color.setHSL(0.52, 0.85, 0.55 + Math.sin(t * 2.2) * 0.1);
+    this.ringMat?.color.setHSL(0.52, 0.85, 0.55 + Math.sin(t * 2.2) * 0.1);
     for (const fl of this.flags) {
       fl.m.rotation.y = Math.sin(t * 2.6 + fl.ph) * 0.45;
       fl.m.rotation.z = Math.sin(t * 3.4 + fl.ph) * 0.1;
@@ -666,8 +689,7 @@ export class LobbyScene {
     for (const c of this.cabins) {
       c.t += dt * 0.016 * c.dir;
       if (c.t > 1) c.t = 0; if (c.t < 0) c.t = 1;
-      const a = new THREE.Vector3(13.5, 8.6, -19), b = new THREE.Vector3(34, 13.5, -34);
-      c.g.position.lerpVectors(a, b, c.t);
+      c.g.position.lerpVectors(CABIN_A, CABIN_B, c.t);
       c.g.position.y -= 1.15;
       c.g.rotation.z = Math.sin(t * 0.9 + c.t * 20) * 0.045;
     }
@@ -691,6 +713,7 @@ export class LobbyScene {
       }
       this.snow.geometry.attributes.position.needsUpdate = true;
     }
+    if (++this.frameN % 3 === 0) this.renderer.shadowMap.needsUpdate = true;
     this.renderer.render(this.scene, this.cam);
   }
 

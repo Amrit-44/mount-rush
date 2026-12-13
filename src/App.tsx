@@ -38,20 +38,38 @@ export default function App() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const keyRef = useRef(0);
 
-  // preview scene (menu background + garage)
+  // Preview scene (menu background + garage) is built AFTER the menu has
+  // painted and the browser is idle: constructing the 3D lobby synchronously
+  // blocked first paint / first click for seconds on modest hardware.
   useEffect(() => {
-    let p: LobbyScene | null = null;
-    try {
-      const { build, char } = charVisualsOf(characterById(getSave().characters?.selected ?? 'rookie'));
-      p = new LobbyScene(canvasRef.current!, getSave().equipped, build, char); setPreview(p);
-    } catch (e) { console.error('Lobby unavailable', e); }
-    return () => { p?.dispose(); setPreview(null); };
+    let p: LobbyScene | null = null; let cancelled = false; let idle = 0; let raf = 0;
+    const build = () => {
+      if (cancelled || !canvasRef.current) return;
+      try {
+        const { build: b, char } = charVisualsOf(characterById(getSave().characters?.selected ?? 'rookie'));
+        p = new LobbyScene(canvasRef.current, getSave().equipped, b, char);
+        if (cancelled) { p.dispose(); p = null; return; }
+        setPreview(p);
+      } catch (e) { console.error('Lobby unavailable', e); }
+    };
+    raf = requestAnimationFrame(() => requestAnimationFrame(() => {
+      const ric = (window as unknown as { requestIdleCallback?: (cb: () => void, o?: { timeout: number }) => number }).requestIdleCallback;
+      idle = ric ? ric(build, { timeout: 900 }) : window.setTimeout(build, 60);
+    }));
+    return () => {
+      cancelled = true; cancelAnimationFrame(raf);
+      const cic = (window as unknown as { cancelIdleCallback?: (id: number) => void }).cancelIdleCallback;
+      if (cic) cic(idle); else clearTimeout(idle);
+      p?.dispose(); setPreview(null);
+    };
   }, []);
   useEffect(() => {
-    if (preview && screen !== 'garage') {
+    if (!preview || screen === 'garage') return;
+    const raf = requestAnimationFrame(() => {
       const { build, char } = charVisualsOf(characterById(save.characters?.selected ?? 'rookie'));
       preview.setLook(save.equipped, build, char);
-    }
+    });
+    return () => cancelAnimationFrame(raf);
   }, [preview, save.equipped, save.characters?.selected, screen]);
   useEffect(() => { preview?.setRunning(screen !== 'race'); }, [preview, screen]);
   useEffect(() => { preview?.setQuality(save.settings.quality, save.settings.shadows, save.settings.resScale); },
@@ -100,9 +118,9 @@ export default function App() {
   const dim = screen === 'main'
     ? 'bg-gradient-to-r from-navy/55 via-transparent to-navy/20'
     : screen === 'garage' ? 'bg-gradient-to-t from-navy/35 via-transparent to-navy/15'
-    : 'bg-navy/60 backdrop-blur-[2px]';
+    : 'bg-navy/60';
   return (
-    <div className="fixed inset-0 bg-navy text-frost overflow-hidden">
+    <div className="fixed inset-0 text-frost overflow-hidden" style={{ background: 'linear-gradient(180deg,#2a5aa8 0%,#7fa8d8 42%,#d9e8f8 68%,#eef6ff 100%)' }}>
       <canvas ref={canvasRef} className="absolute inset-0 w-full h-full" style={{ display: screen === 'race' ? 'none' : 'block' }} />
       {screen !== 'race' && <div className={`absolute inset-0 pointer-events-none transition-colors duration-500 ${dim}`} />}
       <Boundary onReset={() => { setScreen('main'); setRace(null); }}>

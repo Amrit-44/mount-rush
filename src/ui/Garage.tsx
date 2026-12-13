@@ -464,11 +464,16 @@ export function Garage({ preview, onBack }: { preview: LobbyScene | null; onBack
   }, [preview]);
   useEffect(() => {
     if (!preview) return;
-    const look = tab === 'characters'
-      ? resolveCharLook(selCharDef, save.charLooks?.[selCharDef.id])
-      : { ...save.equipped, [cat]: sel } as Look;
-    const vis = charVisualsOf(previewCharDef);
-    preview.setLook(look, vis.build, vis.char);
+    // Defer the model rebuild one frame so the click paints instantly;
+    // rapid clicking cancels stale rebuilds instead of queueing them.
+    const raf = requestAnimationFrame(() => {
+      const look = tab === 'characters'
+        ? resolveCharLook(selCharDef, save.charLooks?.[selCharDef.id])
+        : { ...save.equipped, [cat]: sel } as Look;
+      const vis = charVisualsOf(previewCharDef);
+      preview.setLook(look, vis.build, vis.char);
+    });
+    return () => cancelAnimationFrame(raf);
   }, [preview, tab, selCharDef, previewCharDef, save.charLooks, save.equipped, cat, sel]);
   useEffect(() => {
     preview?.setFocus(tab === 'characters' || tab === 'collections' ? 'all' : FOCUS[cat]);

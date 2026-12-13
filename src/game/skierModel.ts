@@ -1,5 +1,6 @@
 // Procedural low-poly skier with cosmetics and pose animation.
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { DEFAULT_LOOK, itemById } from './data';
 import type { CharacterBuild, CharacterVisuals, FaceVariant, HairStyle, Look } from './data';
 import { clamp, damp } from './util';
@@ -279,7 +280,14 @@ export class SkierModel {
     this.build();
   }
 
+  private lookKey = '';
   setLook(look: Look, build?: CharacterBuild, char?: CharacterVisuals) {
+    // Skip the full rebuild when nothing visual changed (menu/garage effects
+    // re-fire on unrelated save writes; rebuilding hundreds of meshes per
+    // click was a visible stall).
+    const key = JSON.stringify([look, build ?? this.charBuild, char ?? this.charV]);
+    if (key === this.lookKey) return;
+    this.lookKey = key;
     this.look = look;
     if (build) this.charBuild = build;
     if (char) this.charV = char;
@@ -290,12 +298,19 @@ export class SkierModel {
     this.hips = new THREE.Group(); this.torso = new THREE.Group(); this.head = new THREE.Group();
     this.capePivot = this.scarfTail = this.tailPivot = null; this.fpHide = [];
     this.hairRest = null; this.hairPivots = [];
-    this.disposables.forEach((d) => d.dispose()); this.disposables = [];
+    this.disposables.forEach((d) => d.dispose()); this.disposables = []; this.matCache.clear();
   }
-  private mat(c: number) { const m = lam(c); this.disposables.push(m); return m; }
+  private matCache = new Map<string, THREE.Material>();
+  private mat(c: number) {
+    const k = 'l' + c; let m = this.matCache.get(k);
+    if (!m) { m = lam(c); this.matCache.set(k, m); this.disposables.push(m); }
+    return m;
+  }
   /** PBR material for hero surfaces (jacket/skin/boots/skis/lens); small
    *  accessories stay Lambert via mat() to keep per-racer cost modest. */
   private matStd(c: number, roughness: number, metalness = 0, rim = 0.14, fabric = false) {
+    const ck = `s${c}|${roughness}|${metalness}|${rim}|${fabric ? 1 : 0}`;
+    const hit = this.matCache.get(ck); if (hit) return hit as THREE.MeshStandardMaterial;
     // Lift near-black colours slightly toward warm grey so dark kit still
     // separates from shadow and picks up the golden rim (identity kept).
     const col = new THREE.Color(c);
@@ -304,7 +319,7 @@ export class SkierModel {
     const m = new THREE.MeshStandardMaterial({ color: col, roughness, metalness });
     if (fabric) { m.bumpMap = fabricBump(); m.bumpScale = 0.02; }
     warmRim(m, rim);
-    this.disposables.push(m); return m;
+    this.matCache.set(ck, m); this.disposables.push(m); return m;
   }
   private geo<T extends THREE.BufferGeometry>(g: T): T { this.disposables.push(g); return g; }
   private mesh(g: THREE.BufferGeometry, m: THREE.Material, parent: THREE.Object3D, x = 0, y = 0, z = 0) {
@@ -407,7 +422,7 @@ export class SkierModel {
       // pants cuff gripping the boot shaft
       this.mesh(cyl(0.072 * wide, 0.078 * wide, 0.1, 10), pantsDark, knee, 0, -legSeg + 0.1 * h, 0);
       const boot = this.mesh(new THREE.BoxGeometry(0.16, 0.19, 0.39), bootM, knee, 0, -0.53 * h, -0.06);
-      boot.scale.x = bulk;
+      boot.scale.x = bulk; boot.userData.keep = true; // animated in update()
       // boot detail as children so pose rotation carries them: sole, toe cap,
       // forward-leaning shin cuff and two buckle straps in the jacket accent.
       this.mesh(new THREE.BoxGeometry(0.16, 0.028, 0.4), darkM, boot, 0, -0.088, 0); // sole bottom ≈ ski top
@@ -540,6 +555,7 @@ export class SkierModel {
     this.fpHide.push(this.head);
     this.buildAccessory(backD);
     this.buildAccessory(spD);
+    this.mergeStatic();
     // Shadow pass cost: only parts big enough to register in a 1024-2048px
     // shadow map cast. Tiny detail (grip ridges, grooves, straps, buckles,
     // steel edges) was ~half the racer meshes re-drawn into the shadow map
@@ -552,6 +568,48 @@ export class SkierModel {
       const r = (g.boundingSphere?.radius ?? 0) * Math.max(me.scale.x, me.scale.y, me.scale.z);
       me.castShadow = r >= 0.085;
     });
+  }
+
+  /** Merge each animated group's direct static meshes by material.
+   *  A skier was ~80 draw calls (x6 racers + shadow pass = the bulk of the
+   *  frame); merging per rig group keeps every joint animated while cutting
+   *  calls several-fold. Subgroups (hair/cape pivots, boot) are untouched. */
+  private mergeStatic() {
+    const groups: THREE.Object3D[] = [];
+    this.rig.traverse((o) => { if ((o as THREE.Group).isGroup) groups.push(o); });
+    for (const g of groups) {
+      const meshes = g.children.filter((c) => (c as THREE.Mesh).isMesh && !c.userData.keep) as THREE.Mesh[];
+      if (meshes.length < 2) continue;
+      const byMat = new Map<THREE.Material, THREE.Mesh[]>();
+      for (const m of meshes) {
+        const mat = m.material as THREE.Material;
+        const arr = byMat.get(mat) ?? []; arr.push(m); byMat.set(mat, arr);
+      }
+      for (const [mat, arr] of byMat) {
+        if (arr.length < 2) continue;
+        const parts = arr.map((m) => {
+          m.updateMatrix();
+          const geo = m.geometry.index ? m.geometry.toNonIndexed() : m.geometry.clone();
+          // normalise attribute sets so mergeGeometries accepts every part
+          for (const name of Object.keys(geo.attributes))
+            if (name !== 'position' && name !== 'normal' && name !== 'uv') geo.deleteAttribute(name);
+          if (!geo.attributes.uv) {
+            const n = geo.attributes.position.count;
+            geo.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(n * 2), 2));
+          }
+          geo.applyMatrix4(m.matrix);
+          return geo;
+        });
+        const merged = mergeGeometries(parts);
+        parts.forEach((p) => p.dispose());
+        if (!merged) continue;
+        const mesh = new THREE.Mesh(merged, mat);
+        mesh.castShadow = true; mesh.receiveShadow = arr.some((m) => m.receiveShadow);
+        this.disposables.push(merged);
+        for (const m of arr) g.remove(m);
+        g.add(mesh);
+      }
+    }
   }
 
   /** Face: textured spherical-cap plate + modelled nose, ears, brow ridges. */

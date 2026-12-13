@@ -1,4 +1,4 @@
-import { ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ReactNode, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { audio } from '../game/audio';
 import { CourseDef, EVENTS, itemById, levelFromXp, objectiveTargets } from '../game/data';
 import { Track } from '../game/track';
@@ -46,7 +46,7 @@ const ord = (n: number) => (n % 10 === 1 && n !== 11 ? 'ST' : n % 10 === 2 && n 
 
 /** Circular speedometer dial, bottom-left (production target): dark navy
  *  disc, thick cyan->blue arc ring, yellow number, one KM/H label. */
-function Speedo({ p, small }: { p: PlayerHud; small?: boolean }) {
+const Speedo = memo(function Speedo({ p, small }: { p: PlayerHud; small?: boolean }) {
   const f = clamp(p.speed01 / 1.2, 0, 1);
   const cx = 60, cy = 60, r = 47, a0 = 225, sweep = 270; // from lower-left, over the top, to lower-right
   const pt = (deg: number, rad = r) => { const a = (deg * Math.PI) / 180; return [cx + rad * Math.cos(a), cy - rad * Math.sin(a)] as const; };
@@ -78,11 +78,11 @@ function Speedo({ p, small }: { p: PlayerHud; small?: boolean }) {
       </div>
     </div>
   );
-}
+}, (a, b) => a.small === b.small && a.p.speed === b.p.speed && a.p.boosting === b.p.boosting && Math.abs(a.p.speed01 - b.p.speed01) < 0.004);
 
 /** Segmented cyan boost pill, bottom-centre (production target): bolt icon
  *  inside the left cap, glowing cells, BOOST label above. */
-function BoostBar({ p, compact = false }: { p: PlayerHud; compact?: boolean }) {
+const BoostBar = memo(function BoostBar({ p, compact = false }: { p: PlayerHud; compact?: boolean }) {
   const pct = clamp(p.boost, 0, 100), ready = pct >= 100 && !p.boosting;
   const cells = compact ? 10 : 14, lit = Math.round((pct / 100) * cells);
   return (
@@ -102,12 +102,12 @@ function BoostBar({ p, compact = false }: { p: PlayerHud; compact?: boolean }) {
       </div>
     </div>
   );
-}
+}, (a, b) => a.compact === b.compact && a.p.boosting === b.p.boosting && Math.round(a.p.boost) === Math.round(b.p.boost));
 
 /** POS / COURSE dark rounded panel, top-left (production target). This game
  *  is point-to-point — there are no laps — so the second stat is real course
  *  progress. Compact row variant for split-screen versus. */
-function PosClean({ p, label, compact = false }: { p: PlayerHud; label?: string; compact?: boolean }) {
+const PosClean = memo(function PosClean({ p, label, compact = false }: { p: PlayerHud; label?: string; compact?: boolean }) {
   if (compact) {
     return (
       <div className="hud-clean flex items-stretch gap-3">
@@ -140,7 +140,8 @@ function PosClean({ p, label, compact = false }: { p: PlayerHud; label?: string;
       {label && <div className="font-display font-extrabold uppercase tracking-wider text-sky-200 text-sm mt-1">{label}</div>}
     </div>
   );
-}
+}, (a, b) => a.compact === b.compact && a.label === b.label && a.p.position === b.p.position && a.p.total === b.p.total
+  && Math.round(a.p.progress * 100) === Math.round(b.p.progress * 100));
 
 const toastIcon = (t: { text: string; kind: string }) =>
   /BOOST|PAD/.test(t.text) ? 'bolt' : /TRICK|AIR|PERFECT/.test(t.text) ? 'star' : /LIFE/.test(t.text) ? 'heart'
@@ -186,14 +187,19 @@ function minimapPts(course: CourseDef): [number, number][] | null {
 }
 function Minimap({ hud, course }: { hud: HudState; course: CourseDef }) {
   const pts = useMemo(() => minimapPts(course), [course]);
-  if (!pts || pts.length < 2) return null;
-  let a = 1e9, b = -1e9, c = 1e9, d = -1e9;
-  for (const [x, z] of pts) { a = Math.min(a, x); b = Math.max(b, x); c = Math.min(c, z); d = Math.max(d, z); }
-  const S = 100, pad = 13, sc = Math.min((S - pad * 2) / Math.max(10, b - a), (S - pad * 2) / Math.max(10, d - c));
-  const tx = (x: number) => pad + (x - a) * sc + (S - pad * 2 - (b - a) * sc) / 2;
-  const tz = (z: number) => pad + (z - c) * sc + (S - pad * 2 - (d - c) * sc) / 2;
-  const path = pts.map(([x, z], i) => `${i ? 'L' : 'M'}${tx(x).toFixed(1)},${tz(z).toFixed(1)}`).join(' ');
-  const at = (prog: number) => { const q = pts[Math.round(clamp(prog, 0, 1) * (pts.length - 1))]; return [tx(q[0]), tz(q[1])] as const; };
+  const geo = useMemo(() => {
+    if (!pts || pts.length < 2) return null;
+    let a = 1e9, b = -1e9, c = 1e9, d = -1e9;
+    for (const [x, z] of pts) { a = Math.min(a, x); b = Math.max(b, x); c = Math.min(c, z); d = Math.max(d, z); }
+    const S = 100, pad = 13, sc = Math.min((S - pad * 2) / Math.max(10, b - a), (S - pad * 2) / Math.max(10, d - c));
+    const tx = (x: number) => pad + (x - a) * sc + (S - pad * 2 - (b - a) * sc) / 2;
+    const tz = (z: number) => pad + (z - c) * sc + (S - pad * 2 - (d - c) * sc) / 2;
+    const path = pts.map(([x, z], i) => `${i ? 'L' : 'M'}${tx(x).toFixed(1)},${tz(z).toFixed(1)}`).join(' ');
+    const at = (prog: number) => { const q = pts[Math.round(clamp(prog, 0, 1) * (pts.length - 1))]; return [tx(q[0]), tz(q[1])] as const; };
+    return { path, at };
+  }, [pts]);
+  if (!geo) return null;
+  const { path, at } = geo;
   const [fx, fy] = at(1);
   return (
     <div className="minimap" role="img" aria-label={`Course map, you are ${Math.round((hud.players[0]?.progress ?? 0) * 100)} percent through`}>
@@ -512,22 +518,28 @@ export function RaceView({ config, setup, onResult, onContinue, onRetry, onMenu,
     const canvas = document.createElement('canvas');
     canvas.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;touch-action:none';
     holder.current!.appendChild(canvas);
-    let race: Race | null = null;
-    try {
-      race = new Race(canvas, config, {
-        onHud: setHud,
-        onEnd: (r) => { resRef.current = true; let s: Summary | null = null; try { s = onResultRef.current(r); } catch (e) { console.error(e); } setRes({ r, s }); },
-      });
-      raceRef.current = race; race.start();
-    } catch (e) {
-      console.error(e); setError(e instanceof Error ? e.message : String(e));
-    }
+    let race: Race | null = null; let cancelled = false;
+    // Build the race two frames later so the "Preparing the slope" overlay
+    // actually paints before the synchronous world build blocks the thread.
+    const raf = requestAnimationFrame(() => requestAnimationFrame(() => {
+      if (cancelled) return;
+      try {
+        race = new Race(canvas, config, {
+          onHud: setHud,
+          onEnd: (r) => { resRef.current = true; let s: Summary | null = null; try { s = onResultRef.current(r); } catch (e) { console.error(e); } setRes({ r, s }); },
+        });
+        raceRef.current = race; race.start();
+      } catch (e) {
+        console.error(e); setError(e instanceof Error ? e.message : String(e));
+      }
+    }));
     input.onPause = () => { if (!resRef.current) setPause(!pausedRef.current); };
     const vis = () => { if (document.hidden && !pausedRef.current && !resRef.current) setPause(true); };
     const rs = () => setSize({ w: window.innerWidth, h: window.innerHeight });
     document.addEventListener('visibilitychange', vis); window.addEventListener('resize', rs);
     const watchdog = setTimeout(() => { if (!raceRef.current) setError('The game failed to start (WebGL unavailable?).'); }, 6000);
     return () => {
+      cancelled = true; cancelAnimationFrame(raf);
       clearTimeout(watchdog); document.removeEventListener('visibilitychange', vis); window.removeEventListener('resize', rs);
       input.onPause = null; race?.dispose(); raceRef.current = null; canvas.remove();
     };
