@@ -5,17 +5,24 @@ import { mulberry32, smoothstep } from './util';
 export class Sky {
   group = new THREE.Group();
   private disposables: { dispose(): void }[] = [];
+  private clouds: { s: THREE.Sprite; a: number; r: number; y: number; sp: number }[] = [];
   constructor(env: EnvDef) {
-    // Phase 2 golden hour: low warm sun regardless of env theme (data.ts is
-    // frozen); palette derived here so every course gets the reference look.
-    const sunDir = new THREE.Vector3(env.sunDir[0], 0.30, env.sunDir[2]).normalize();
+    // Per-environment lighting mood (visual bible): forest = fresh morning,
+    // peak = icy high sun, valley = golden hour. Blended with EnvDef colours
+    // so data.ts stays the source of theme; race.ts sun/fog untouched.
+    const mood = env.id === 'peak'
+      ? { top: 0x2a6fd0, hor: 0xdcecf8, low: 0xc9dcee, sunCol: 0xfff0d8, sunH: 0.58, haze: 0xaecbe8, rock: 0x22344c, rockHi: 0x364e6c, warm: 0.28, cloud: 0xeef6ff }
+      : env.id === 'valley'
+      ? { top: 0x4a74c8, hor: 0xffdcb0, low: 0xe2d4e2, sunCol: 0xffa85e, sunH: 0.24, haze: 0xc0b2d2, rock: 0x2c3049, rockHi: 0x464a68, warm: 0.85, cloud: 0xffe0bc }
+      : { top: 0x2f6fc0, hor: 0xf2e8ce, low: 0xd9e4f2, sunCol: 0xffc98a, sunH: 0.40, haze: 0x9db8d8, rock: 0x21334d, rockHi: 0x354e6e, warm: 0.55, cloud: 0xfff0d8 };
+    const sunDir = new THREE.Vector3(env.sunDir[0], mood.sunH, env.sunDir[2]).normalize();
     const geo = new THREE.SphereGeometry(2800, 32, 20);
     const mat = new THREE.ShaderMaterial({
       side: THREE.BackSide, depthWrite: false, fog: false,
       uniforms: {
-        top: { value: new THREE.Color(0x2a68c4) }, // softer alpine blue (target), env-independent
-        hor: { value: new THREE.Color(0xf6e7c9) }, // warm golden horizon
-        low: { value: new THREE.Color(0xd9e4f2) }, sun: { value: sunDir }, sunCol: { value: new THREE.Color(0xffb36b) },
+        top: { value: new THREE.Color(mood.top).lerp(new THREE.Color(env.skyTop), 0.3) },
+        hor: { value: new THREE.Color(mood.hor).lerp(new THREE.Color(env.skyHorizon), 0.25) },
+        low: { value: new THREE.Color(mood.low) }, sun: { value: sunDir }, sunCol: { value: new THREE.Color(mood.sunCol) },
       },
       vertexShader: 'varying vec3 vP; void main(){ vP = normalize(position); gl_Position = projectionMatrix*modelViewMatrix*vec4(position,1.0); }',
       fragmentShader: `varying vec3 vP; uniform vec3 top; uniform vec3 hor; uniform vec3 low; uniform vec3 sun; uniform vec3 sunCol;
@@ -23,7 +30,6 @@ export class Sky {
           vec3 c = mix(hor, top, pow(clamp(h,0.0,1.0), 0.42));
           c = mix(c, low, smoothstep(0.02,-0.12,h));
           float sd = max(dot(dir, sun), 0.0);
-          // warm horizon band concentrated toward the sun azimuth
           float az = pow(max(dot(normalize(vec3(dir.x,0.0,dir.z)), normalize(vec3(sun.x,0.0,sun.z))),0.0), 3.0);
           c += vec3(1.0,0.55,0.25) * az * exp(-abs(h-0.03)*7.0) * 0.28;
           c += sunCol * (pow(sd, 1400.0)*3.2 + pow(sd, 160.0)*0.9 + pow(sd, 24.0)*0.45 + pow(sd, 5.0)*0.20);
@@ -32,61 +38,80 @@ export class Sky {
     const dome = new THREE.Mesh(geo, mat); dome.renderOrder = -10; dome.frustumCulled = false;
     this.group.add(dome); this.disposables.push(geo, mat);
 
-    // Mountains (Phase 3A): blue-grey ROCK facets with snow only on the top
-    // cap, warm sun-facing facets, blue haze by distance. Per-FACE colours on
-    // a non-indexed cone: shared-vertex colours + a snow lerp starting at 58%
-    // height over 4 height segments was what made pale white cones.
+    // RIDGE mountains (production target): continuous elongated ridge bands
+    // with a jagged crest line, front/back slopes and spur facets — layered
+    // blue-grey silhouettes with snow caps and haze, not cones. Each ring is
+    // one merged BufferGeometry (draw-call friendly, gamedev performance ref).
     const rnd = mulberry32(99);
-    const fogC = new THREE.Color(0x8fb0d8), rock = new THREE.Color(0x2c415e), rockHi = new THREE.Color(0x42597a); // dark: vertex colours are linear, output brightens
+    const fogC = new THREE.Color(mood.haze), rock = new THREE.Color(mood.rock), rockHi = new THREE.Color(mood.rockHi);
     const snowSun = new THREE.Color(0xffe9c9), snowShade = new THREE.Color(0xa9c4e4), warm = new THREE.Color(0xffa866);
+    const forestTint = new THREE.Color(0x1e4034);
     const sunAz = Math.atan2(sunDir.z, sunDir.x);
-    const mm = new THREE.MeshBasicMaterial({ vertexColors: true, fog: false }); this.disposables.push(mm);
-    const ring = (n: number, r0: number, r1: number, h0: number, h1: number, haze: number) => {
-      for (let i = 0; i < n; i++) {
-        const a = (i / n) * Math.PI * 2 + rnd() * 0.3, r = r0 + rnd() * (r1 - r0), h = h0 + rnd() * (h1 - h0);
-        const seed = rnd() * 40;
-        let g: THREE.BufferGeometry = new THREE.ConeGeometry(h * (0.85 + rnd() * 0.5), h, 8 + Math.floor(rnd() * 4), 6, true);
-        const p0 = g.attributes.position;
-        // radial ridge jitter keyed by angle+height band so shared verts agree
-        for (let k = 0; k < p0.count; k++) {
-          const x = p0.getX(k), y = p0.getY(k), z = p0.getZ(k);
-          if (y > h / 2 - 1) continue; // keep the peak sharp
-          const ang = Math.atan2(z, x), band = Math.round(((y + h / 2) / h) * 6);
-          const jit = 1 + (Math.sin(ang * 3 + seed) * 0.14 + Math.sin(ang * 5 - seed + band * 1.3) * 0.09);
-          p0.setX(k, x * jit); p0.setZ(k, z * jit);
+    const mm = new THREE.MeshBasicMaterial({ vertexColors: true, fog: false, side: THREE.DoubleSide }); this.disposables.push(mm);
+    const ridge = (radius: number, depth: number, hMin: number, hMax: number, haze: number, seed: number, steps: number, forested: number) => {
+      // crest height profile: periodic layered sines, sharpened into peaks
+      const crest = (th: number) => {
+        const n = 0.52 * Math.sin(3 * th + seed) + 0.30 * Math.sin(7 * th - seed * 1.7) + 0.18 * Math.sin(13 * th + seed * 0.6) + 0.10 * Math.sin(23 * th - seed);
+        return hMin + (hMax - hMin) * Math.pow(0.5 + 0.5 * n, 1.55);
+      };
+      // cross-section rows: [radial offset / depth, height fraction base->crest]
+      const rows: [number, number][] = [[-0.62, 0], [-0.38, 0.34], [-0.20, 0.62], [-0.07, 0.86], [0, 1], [0.10, 0.82], [0.26, 0.52], [0.48, 0.22], [0.72, 0]];
+      const baseY = -170;
+      const verts: number[] = [], cols: number[] = [];
+      const P = (i: number, r: number): [number, number, number, number] => {
+        const th = (i / steps) * Math.PI * 2;
+        const h = crest(th);
+        // spur jitter: radial + height noise per step/row, crest stays sharp
+        const jit = Math.sin(i * 12.9898 + r * 78.233 + seed) * 43758.5453;
+        const j = (jit - Math.floor(jit) - 0.5);
+        const rad = radius + rows[r][0] * depth + (r === 4 ? j * depth * 0.05 : j * depth * 0.10);
+        const y = baseY + rows[r][1] * (h - baseY) + (r > 0 && r < rows.length - 1 && r !== 4 ? j * (hMax - hMin) * 0.05 : 0);
+        return [Math.cos(th) * rad, y, Math.sin(th) * rad, h];
+      };
+      const va = new THREE.Vector3(), vb = new THREE.Vector3(), vc = new THREE.Vector3(), e1 = new THREE.Vector3(), e2 = new THREE.Vector3(), nrm = new THREE.Vector3();
+      let face = 0;
+      for (let i = 0; i < steps; i++) {
+        for (let r = 0; r < rows.length - 1; r++) {
+          const quad = [P(i, r), P(i + 1, r), P(i, r + 1), P(i + 1, r + 1)];
+          for (const tri of [[0, 1, 2], [2, 1, 3]]) {
+            const pts = tri.map((k) => quad[k]);
+            va.set(pts[0][0], pts[0][1], pts[0][2]); vb.set(pts[1][0], pts[1][1], pts[1][2]); vc.set(pts[2][0], pts[2][1], pts[2][2]);
+            e1.subVectors(vb, va); e2.subVectors(vc, va); nrm.crossVectors(e1, e2).normalize();
+            const cy = (va.y + vb.y + vc.y) / 3;
+            const hRef = (pts[0][3] + pts[1][3] + pts[2][3]) / 3;
+            const f = Math.max(0, Math.min(1, (cy - baseY) / Math.max(1, hRef - baseY)));
+            const cx = (va.x + vb.x + vc.x) / 3, cz = (va.z + vb.z + vc.z) / 3;
+            const ang = Math.atan2(cz, cx);
+            const sunFace = Math.max(0, Math.abs(nrm.x * Math.cos(sunAz) + nrm.z * Math.sin(sunAz)) * Math.sign(nrm.x * Math.cos(sunAz) + nrm.z * Math.sin(sunAz) || 1));
+            const facet = 0.90 + ((Math.sin(face * 91.7 + seed) * 43758.5) % 1 + 1) % 1 * 0.20; face++;
+            const shade = (0.42 + 0.5 * sunFace + 0.13 * Math.max(0, nrm.y)) * facet;
+            const snowLine = 0.75 + 0.08 * Math.sin(ang * 4 + seed) + 0.04 * Math.sin(ang * 11 - seed);
+            const snowK = smoothstep(snowLine, snowLine + 0.15, f);
+            const c = rock.clone().lerp(rockHi, f * 0.75).multiplyScalar(shade);
+            if (forested > 0) c.lerp(forestTint, forested * smoothstep(0.55, 0.12, f) * (0.5 + 0.5 * sunFace));
+            c.lerp(snowShade.clone().lerp(snowSun, sunFace), snowK)
+              .lerp(warm, sunFace * sunFace * mood.warm * (0.15 + 0.5 * snowK) * smoothstep(0.15, 0.8, f))
+              .lerp(fogC, haze * (1 - f * 0.5));
+            for (const p of pts) { verts.push(p[0], p[1], p[2]); cols.push(c.r, c.g, c.b); }
+          }
         }
-        g = g.toNonIndexed();
-        const p = g.attributes.position;
-        const cols = new Float32Array(p.count * 3);
-        const va = new THREE.Vector3(), vb = new THREE.Vector3(), vc = new THREE.Vector3(), e1 = new THREE.Vector3(), e2 = new THREE.Vector3(), nrm = new THREE.Vector3();
-        for (let k = 0; k < p.count; k += 3) {
-          va.fromBufferAttribute(p, k); vb.fromBufferAttribute(p, k + 1); vc.fromBufferAttribute(p, k + 2);
-          e1.subVectors(vb, va); e2.subVectors(vc, va); nrm.crossVectors(e1, e2).normalize();
-          const cy = (va.y + vb.y + vc.y) / 3, f = (cy + h / 2) / h;
-          const cx = (va.x + vb.x + vc.x) / 3, cz = (va.z + vb.z + vc.z) / 3;
-          const ang = Math.atan2(cz, cx);
-          const sunFace = Math.max(0, nrm.x * Math.cos(sunAz) + nrm.z * Math.sin(sunAz)); // true facet vs sun
-          const shade = 0.5 + 0.52 * sunFace + 0.14 * Math.max(0, nrm.y);
-          // irregular snowline, snow only near the summit
-          const snowLine = 0.70 + 0.10 * Math.sin(ang * 4 + seed) + 0.05 * Math.sin(ang * 9 - seed);
-          const snowK = smoothstep(snowLine, snowLine + 0.16, f);
-          const c = rock.clone().lerp(rockHi, f * 0.7).multiplyScalar(shade)
-            .lerp(snowShade.clone().lerp(snowSun, sunFace), snowK)
-            .lerp(warm, sunFace * sunFace * (0.18 + 0.5 * snowK) * smoothstep(0.15, 0.8, f))
-            .lerp(fogC, haze * (1 - f * 0.45)); // bases haze more than summits
-          for (let j = 0; j < 3; j++) { cols[(k + j) * 3] = c.r; cols[(k + j) * 3 + 1] = c.g; cols[(k + j) * 3 + 2] = c.b; }
-        }
-        g.setAttribute('color', new THREE.BufferAttribute(cols, 3));
-        const m = new THREE.Mesh(g, mm); m.position.set(Math.cos(a) * r, h / 2 - 140, Math.sin(a) * r); m.frustumCulled = false;
-        this.group.add(m); this.disposables.push(g);
       }
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.Float32BufferAttribute(verts, 3));
+      g.setAttribute('color', new THREE.Float32BufferAttribute(cols, 3));
+      const m = new THREE.Mesh(g, mm); m.frustumCulled = false;
+      this.group.add(m); this.disposables.push(g);
     };
-    ring(24, 2000, 2450, 750, 1250, 0.34); ring(20, 1450, 1850, 420, 760, 0.2); ring(16, 1000, 1350, 210, 430, 0.1); ring(11, 720, 980, 120, 270, 0.04);
+    // far -> near layered ridgelines; near ring is lower/forested foothills
+    ridge(2250, 620, 520, 1180, 0.34, 3.1, 120, 0);
+    ridge(1720, 520, 340, 820, 0.22, 7.7, 110, 0);
+    ridge(1280, 430, 200, 540, 0.16, 12.3, 100, 0.12);
+    ridge(920, 360, 90, 320, 0.05, 19.9, 96, 0.5);
+    ridge(680, 300, 10, 170, 0.02, 27.4, 88, 0.68);
 
-    // clouds
+    // clouds (drifting, see follow)
     const cc = document.createElement('canvas'); cc.width = cc.height = 128;
     const g = cc.getContext('2d')!;
-    // multi-puff cloud sprite (flat base, brighter tops) instead of one radial blob
     const puffs: [number, number, number][] = [[38, 78, 30], [62, 64, 38], [88, 74, 32], [52, 84, 34], [78, 86, 30]];
     for (const [x, y, r] of puffs) {
       const gr = g.createRadialGradient(x, y - r * 0.35, 2, x, y, r);
@@ -94,30 +119,40 @@ export class Sky {
       g.fillStyle = gr; g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); g.fill();
     }
     const ct = new THREE.CanvasTexture(cc); this.disposables.push(ct);
-    const cm = new THREE.SpriteMaterial({ map: ct, fog: false, depthWrite: false, transparent: true, opacity: 0.8, color: new THREE.Color(0xffe3c2) });
+    const cm = new THREE.SpriteMaterial({ map: ct, fog: false, depthWrite: false, transparent: true, opacity: 0.8, color: new THREE.Color(mood.cloud) });
     this.disposables.push(cm);
     for (let i = 0; i < 30; i++) {
-      const a = rnd() * Math.PI * 2, r = 1200 + rnd() * 1300;
-      const s = new THREE.Sprite(cm); s.position.set(Math.cos(a) * r, 240 + rnd() * 420, Math.sin(a) * r);
+      const a = rnd() * Math.PI * 2, r = 1200 + rnd() * 1300, y = 260 + rnd() * 420;
+      const s = new THREE.Sprite(cm); s.position.set(Math.cos(a) * r, y, Math.sin(a) * r);
       s.scale.set(500 + rnd() * 700, 110 + rnd() * 140, 1); this.group.add(s);
+      this.clouds.push({ s, a, r, y, sp: 0.0016 + rnd() * 0.0022 });
     }
-    // valley cloud sea: low wide soft banks between mountain layers (reference)
-    const cm2 = new THREE.SpriteMaterial({ map: ct, fog: false, depthWrite: false, transparent: true, opacity: 0.5, color: new THREE.Color(0xfff1de) });
+    // valley cloud sea: low wide soft banks between ridge layers (target haze)
+    const cm2 = new THREE.SpriteMaterial({ map: ct, fog: false, depthWrite: false, transparent: true, opacity: 0.5, color: new THREE.Color(mood.cloud) });
     this.disposables.push(cm2);
     for (let i = 0; i < 22; i++) {
-      const a = rnd() * Math.PI * 2, r = 800 + rnd() * 900;
-      const s = new THREE.Sprite(cm2); s.position.set(Math.cos(a) * r, -60 + rnd() * 130, Math.sin(a) * r);
+      const a = rnd() * Math.PI * 2, r = 800 + rnd() * 900, y = -40 + rnd() * 130;
+      const s = new THREE.Sprite(cm2); s.position.set(Math.cos(a) * r, y, Math.sin(a) * r);
       s.scale.set(700 + rnd() * 800, 90 + rnd() * 90, 1); this.group.add(s);
+      this.clouds.push({ s, a, r, y, sp: 0.001 + rnd() * 0.0014 });
     }
   }
-  follow(cam: THREE.Camera) { this.group.position.copy(cam.position); }
+  follow(cam: THREE.Camera) {
+    this.group.position.copy(cam.position);
+    // subtle cloud drift (visual only, wall-clock so no API change)
+    const t = performance.now() * 0.001;
+    for (const c of this.clouds) {
+      const a = c.a + t * c.sp;
+      c.s.position.set(Math.cos(a) * c.r, c.y + Math.sin(t * 0.05 + c.a * 7) * 6, Math.sin(a) * c.r);
+    }
+  }
   dispose() { this.disposables.forEach((d) => d.dispose()); }
 }
 
 const PT_VERT = `attribute float aSize; attribute float aAlpha; attribute vec3 aColor; uniform float uPx; varying float vA; varying vec3 vC;
 void main(){ vec4 mv = modelViewMatrix*vec4(position,1.0); gl_Position = projectionMatrix*mv;
  gl_PointSize = clamp(aSize*uPx/max(-mv.z,0.1), 0.0, 280.0); vA = aAlpha; vC = aColor; }`;
-const PT_FRAG = `varying float vA; varying vec3 vC; void main(){ float d = length(gl_PointCoord-0.5)*2.0; if(d>1.0) discard; float a = pow(1.0-d, 2.4); gl_FragColor = vec4(vC, vA*a); }`;
+const PT_FRAG = `varying float vA; varying vec3 vC; void main(){ float d = length(gl_PointCoord-0.5)*2.0; if(d>1.0) discard; float a = pow(1.0-d, 1.35) * (0.85 + 0.45*smoothstep(0.6,0.0,d)); gl_FragColor = vec4(vC, vA*a); }`;
 
 export class Snowfall {
   points: THREE.Points; mat: THREE.ShaderMaterial; geo: THREE.BufferGeometry;
@@ -176,10 +211,10 @@ export class Sprays {
     for (let i = 0; i < this.n; i++) {
       if (this.life[i] <= 0) { this.alpha[i] = 0; continue; }
       this.life[i] -= dt;
-      this.vel[i * 3] *= drag; this.vel[i * 3 + 1] = this.vel[i * 3 + 1] * drag - 6 * dt; this.vel[i * 3 + 2] *= drag;
+      this.vel[i * 3] *= drag; this.vel[i * 3 + 2] *= drag; this.vel[i * 3 + 1] = this.vel[i * 3 + 1] * drag - (this.base[i] > 1.1 ? 4.2 : 7.5) * dt; // big clumps arc, fine mist settles
       this.pos[i * 3] += this.vel[i * 3] * dt; this.pos[i * 3 + 1] += this.vel[i * 3 + 1] * dt; this.pos[i * 3 + 2] += this.vel[i * 3 + 2] * dt;
       const f = Math.max(0, this.life[i] / this.maxLife[i]);
-      this.alpha[i] = Math.min(1, f * 1.5) * 0.42; this.size[i] = this.base[i] * (2.3 - f * 1.3); // bigger, softer plume expands as it dissipates
+      this.alpha[i] = Math.min(1, f * 1.6) * (this.base[i] > 1.1 ? 0.55 : this.base[i] < 0.55 ? 0.9 : 0.42); this.size[i] = this.base[i] * (this.base[i] < 0.55 ? 1.3 - f * 0.3 : 1.9 - f * 0.9); // plume expands, grains stay tight
     }
     for (const k of ['position', 'aColor', 'aSize', 'aAlpha']) (this.geo.attributes[k] as THREE.BufferAttribute).needsUpdate = true;
     this.mat.uniforms.uPx.value = px;
@@ -191,12 +226,12 @@ export class Sprays {
 export class Trail {
   mesh: THREE.Mesh; geo: THREE.BufferGeometry; mat: THREE.MeshBasicMaterial;
   pts: { x: number; y: number; z: number; rx: number; rz: number; gap: boolean }[] = [];
-  max = 60; pendingGap = true; lastX = 1e9; lastZ = 1e9;
+  max = 90; pendingGap = true; lastX = 1e9; lastZ = 1e9;
   pa: Float32Array; ca: Float32Array; ia: Uint16Array;
   private boostOn = false; widthK = 1;
   constructor(public tint: number) {
-    const nv = this.max * 4;
-    this.pa = new Float32Array(nv * 3); this.ca = new Float32Array(nv * 3); this.ia = new Uint16Array(this.max * 12);
+    const nv = this.max * 6;
+    this.pa = new Float32Array(nv * 3); this.ca = new Float32Array(nv * 3); this.ia = new Uint16Array(this.max * 24);
     this.geo = new THREE.BufferGeometry();
     this.geo.setAttribute('position', new THREE.BufferAttribute(this.pa, 3).setUsage(THREE.DynamicDrawUsage));
     this.geo.setAttribute('color', new THREE.BufferAttribute(this.ca, 3).setUsage(THREE.DynamicDrawUsage));
@@ -216,7 +251,7 @@ export class Trail {
   }
   add(x: number, y: number, z: number, rx: number, rz: number, grounded: boolean) {
     if (!grounded) { this.pendingGap = true; return; }
-    if (Math.hypot(x - this.lastX, z - this.lastZ) < 1.3) return;
+    if (Math.hypot(x - this.lastX, z - this.lastZ) < 1.05) return;
     this.lastX = x; this.lastZ = z;
     this.pts.push({ x, y, z, rx, rz, gap: this.pendingGap }); this.pendingGap = false;
     if (this.pts.length > this.max) this.pts.shift();
@@ -229,15 +264,18 @@ export class Trail {
       const p = this.pts[i], age = 1 - i / n; // 0 = newest
       const f = Math.min(1, age * 1.15);
       const r = 0.93 + (tint.r - 0.93) * (1 - f) * 0.9, g = 0.96 + (tint.g - 0.96) * (1 - f) * 0.9, b = 1 + (tint.b - 1) * (1 - f) * 0.9;
-      let k = 0;
-      for (const off of [-0.34, -0.2, 0.2, 0.34]) {
-        const v = i * 4 + k++;
-        this.pa[v * 3] = p.x + p.rx * off * this.widthK; this.pa[v * 3 + 1] = p.y + 0.05; this.pa[v * 3 + 2] = p.z + p.rz * off * this.widthK;
-        this.ca[v * 3] = r; this.ca[v * 3 + 1] = g; this.ca[v * 3 + 2] = b;
+      // two carved grooves: bright displaced-snow edges, darker groove centre
+      const offs = [-0.38, -0.27, -0.16, 0.16, 0.27, 0.38];
+      const shadeK = [1.06, 0.72, 1.02, 1.02, 0.72, 1.06];
+      for (let k = 0; k < 6; k++) {
+        const v = i * 6 + k, off = offs[k];
+        this.pa[v * 3] = p.x + p.rx * off * this.widthK; this.pa[v * 3 + 1] = p.y + 0.045; this.pa[v * 3 + 2] = p.z + p.rz * off * this.widthK;
+        const sk = shadeK[k];
+        this.ca[v * 3] = Math.min(1, r * sk); this.ca[v * 3 + 1] = Math.min(1, g * sk); this.ca[v * 3 + 2] = Math.min(1, b * (sk < 1 ? 1.04 : sk));
       }
       if (i > 0 && !p.gap) {
-        const a = (i - 1) * 4, c = i * 4;
-        for (const o of [0, 2]) { this.ia[ii++] = a + o; this.ia[ii++] = c + o; this.ia[ii++] = a + o + 1; this.ia[ii++] = a + o + 1; this.ia[ii++] = c + o; this.ia[ii++] = c + o + 1; }
+        const a = (i - 1) * 6, c = i * 6;
+        for (const o of [0, 1, 3, 4]) { this.ia[ii++] = a + o; this.ia[ii++] = c + o; this.ia[ii++] = a + o + 1; this.ia[ii++] = a + o + 1; this.ia[ii++] = c + o; this.ia[ii++] = c + o + 1; }
       }
     }
     this.geo.setDrawRange(0, ii);

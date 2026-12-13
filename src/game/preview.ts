@@ -9,7 +9,7 @@ import { damp } from './util';
 export type PreviewMode = 'menu' | 'garage';
 export type Focus = 'all' | 'head' | 'body' | 'hands' | 'skis';
 const FOCUS: Record<Focus, { y: number; dist: number; x: number }> = {
-  all: { y: 0.95, dist: 5.0, x: 0 }, head: { y: 1.75, dist: 2.5, x: 0 }, body: { y: 1.25, dist: 3.4, x: 0 },
+  all: { y: 0.95, dist: 4.6, x: 0 }, head: { y: 1.75, dist: 2.5, x: 0 }, body: { y: 1.25, dist: 3.4, x: 0 },
   hands: { y: 1.1, dist: 2.8, x: 0.15 }, skis: { y: 0.2, dist: 2.9, x: 0 },
 };
 
@@ -135,7 +135,7 @@ export class PreviewScene {
     else { m.root.rotation.set(0, Math.PI - 0.15, 0); m.root.position.set(0, 0, 0); }
     const lean = Math.sin(this.time * 0.9) * 0.6;
     const tuck = !garage && Math.sin(this.time * 0.35) > 0.55;
-    m.update({ mode: garage ? 'idle' : tuck ? 'tuck' : 'ski', lean: garage ? 0 : lean, speed01: garage ? 0 : 0.85, crashP: 0, t: this.time, squash: 0, spin: 0 }, dt);
+    m.update({ mode: garage ? 'lobby' : tuck ? 'boost' : Math.abs(lean) > 0.42 ? 'deep' : 'carve', lean: garage ? 0 : lean, speed01: garage ? 0 : 0.85, crashP: 0, t: this.time, squash: 0, spin: 0 }, dt);
     if (!garage) { m.root.rotation.z = 0; m.root.rotation.y = Math.PI - 0.15 - lean * 0.12; }
     // spray
     if (!garage && this.speed > 5) {

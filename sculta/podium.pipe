@@ -1,0 +1,7 @@
+disc = revolve([(0.01,0.0),(1.74,0.0),(1.74,0.1),(1.6,0.2),(1.6,0.27),(1.44,0.31),(0.01,0.31)], segs=24) | mat("navy", color=(0.07,0.13,0.28), roughness=0.42)
+ring = torus(R=1.63,r=0.04,segs=24) | move(0,0,0.23) | mat("cyanring", color=(0.1,0.8,0.95), roughness=0.3, emissive=(0.05,0.55,0.7))
+snowtop = cyl(r=1.42,h=0.06,segs=24) | move(0,0,0.34) | mat("snow", color=(0.96,0.98,1.0), roughness=0.75)
+chevF = box(0.34,0.1,0.05) | move(0,-1.62,0.15) | mat("chev", color=(0.15,0.85,1.0), emissive=(0.05,0.5,0.65), roughness=0.3)
+chevB = box(0.34,0.1,0.05) | move(0,1.62,0.15) | mat("chev2", color=(0.15,0.85,1.0), emissive=(0.05,0.5,0.65), roughness=0.3)
+chevL = box(0.1,0.34,0.05) | move(-1.62,0,0.15) | mat("chev3", color=(0.15,0.85,1.0), emissive=(0.05,0.5,0.65), roughness=0.3)
+chevR = box(0.1,0.34,0.05) | move(1.62,0,0.15) | mat("chev4", color=(0.15,0.85,1.0), emissive=(0.05,0.5,0.65), roughness=0.3)

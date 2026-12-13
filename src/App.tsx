@@ -1,7 +1,7 @@
 import { Component, ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 import { audio } from './game/audio';
 import { EVENTS, characterById, charVisualsOf } from './game/data';
-import { PreviewScene } from './game/preview';
+import { LobbyScene } from './game/lobbyScene';
 import { RaceConfig } from './game/race';
 import { RaceResult, Summary, applyResult, eventUnlocked } from './game/progression';
 import { getSave, updateSave, useSave } from './game/save';
@@ -34,17 +34,17 @@ export default function App() {
   const save = useSave();
   const [screen, setScreen] = useState<Screen>('main');
   const [race, setRace] = useState<{ config: RaceConfig; setup: RaceSetup; key: number } | null>(null);
-  const [preview, setPreview] = useState<PreviewScene | null>(null);
+  const [preview, setPreview] = useState<LobbyScene | null>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const keyRef = useRef(0);
 
   // preview scene (menu background + garage)
   useEffect(() => {
-    let p: PreviewScene | null = null;
+    let p: LobbyScene | null = null;
     try {
       const { build, char } = charVisualsOf(characterById(getSave().characters?.selected ?? 'rookie'));
-      p = new PreviewScene(canvasRef.current!, getSave().equipped, build, char); setPreview(p);
-    } catch (e) { console.error('Preview unavailable', e); }
+      p = new LobbyScene(canvasRef.current!, getSave().equipped, build, char); setPreview(p);
+    } catch (e) { console.error('Lobby unavailable', e); }
     return () => { p?.dispose(); setPreview(null); };
   }, []);
   useEffect(() => {
@@ -54,6 +54,8 @@ export default function App() {
     }
   }, [preview, save.equipped, save.characters?.selected, screen]);
   useEffect(() => { preview?.setRunning(screen !== 'race'); }, [preview, screen]);
+  useEffect(() => { preview?.setQuality(save.settings.quality, save.settings.shadows, save.settings.resScale); },
+    [preview, save.settings.quality, save.settings.shadows, save.settings.resScale]);
 
   // audio unlock + volumes + menu music
   useEffect(() => {
@@ -62,7 +64,10 @@ export default function App() {
     return () => { window.removeEventListener('pointerdown', unlock); window.removeEventListener('keydown', unlock); };
   }, []);
   useEffect(() => { audio.setVolumes(save.settings.sfx, save.settings.music); }, [save.settings.sfx, save.settings.music]);
-  useEffect(() => { if (screen !== 'race') audio.playMusic('menu', 0, 86); }, [screen]);
+  useEffect(() => {
+    if (screen !== 'race') { audio.playMusic('menu', 0, 86); audio.setAmbience(true); }
+    else audio.setAmbience(false);
+  }, [screen]);
 
   const startRace = useCallback((setup: RaceSetup) => {
     const config = buildConfig(setup, getSave());
@@ -92,7 +97,10 @@ export default function App() {
     if (n && eventUnlocked(save, n)) nextSetup = { mode: 'career', eventId: n.id };
   }
 
-  const dim = screen === 'main' ? 'bg-gradient-to-r from-navy/80 via-navy/25 to-transparent' : screen === 'garage' ? 'bg-gradient-to-t from-navy/50 to-transparent' : 'bg-navy/55';
+  const dim = screen === 'main'
+    ? 'bg-gradient-to-r from-navy/55 via-transparent to-navy/20'
+    : screen === 'garage' ? 'bg-gradient-to-t from-navy/35 via-transparent to-navy/15'
+    : 'bg-navy/60 backdrop-blur-[2px]';
   return (
     <div className="fixed inset-0 bg-navy text-frost overflow-hidden">
       <canvas ref={canvasRef} className="absolute inset-0 w-full h-full" style={{ display: screen === 'race' ? 'none' : 'block' }} />

@@ -4,8 +4,9 @@ import { DEFAULT_LOOK, itemById } from './data';
 import type { CharacterBuild, CharacterVisuals, FaceVariant, HairStyle, Look } from './data';
 import { clamp, damp } from './util';
 
-export type PoseMode = 'idle' | 'ski' | 'tuck' | 'air' | 'crash' | 'celebrate' | 'lose';
-export interface Pose { mode: PoseMode; lean: number; speed01: number; crashP: number; t: number; squash: number; spin: number; boosted?: boolean; airTime?: number }
+export type PoseMode = 'idle' | 'ski' | 'tuck' | 'air' | 'crash' | 'celebrate' | 'lose'
+  | 'lobby' | 'carve' | 'deep' | 'jump' | 'land' | 'boost' | 'brake' | 'recover' | 'victory';
+export interface Pose { mode: PoseMode; lean: number; speed01: number; crashP: number; t: number; squash: number; spin: number; boosted?: boolean; airTime?: number; brake?: boolean }
 
 const lam = (c: number) => new THREE.MeshLambertMaterial({ color: c });
 
@@ -256,8 +257,9 @@ export class SkierModel {
   private arms: { sh: THREE.Group; el: THREE.Group }[] = [];
   private dyn: THREE.Group[] = [];
   private disposables: { dispose(): void }[] = [];
+  private fpHide: THREE.Object3D[] = []; // head/neck/collar: moved to layer 2 in first-person
   private capePivot: THREE.Group | null = null; private scarfTail: THREE.Group | null = null; private tailPivot: THREE.Group | null = null;
-  private skis: THREE.Group = new THREE.Group();
+  private skis: THREE.Group = new THREE.Group(); private skiGroups: THREE.Group[] = [];
   private poles: THREE.Group[] = [];
   private look: Look;
   private charBuild: CharacterBuild = { height: 1, bulk: 1 };
@@ -267,7 +269,7 @@ export class SkierModel {
   private hairRest: THREE.Group | null = null;
   private hairPivots: THREE.Group[] = [];
   // animated state
-  private st = { crouch: 0.3, pitch: 0.3, armUp: -0.5, armOut: 0.2, elbow: 1, roll: 0, bob: 0, split: 0, pole: -0.7 };
+  private st = { crouch: 0.3, pitch: 0.3, armUp: -0.5, armOut: 0.2, elbow: 1, roll: 0, bob: 0, split: 0, pole: -0.7, wedge: 0 };
   private tumbleX = 0;
 
   constructor(look: Look = DEFAULT_LOOK, build: CharacterBuild = { height: 1, bulk: 1 }, char?: CharacterVisuals) {
@@ -284,9 +286,9 @@ export class SkierModel {
     this.clear(); this.build();
   }
   private clear() {
-    this.rig.clear(); this.skis = new THREE.Group(); this.legs = []; this.arms = []; this.poles = [];
+    this.rig.clear(); this.skis = new THREE.Group(); this.skiGroups = []; this.legs = []; this.arms = []; this.poles = [];
     this.hips = new THREE.Group(); this.torso = new THREE.Group(); this.head = new THREE.Group();
-    this.capePivot = this.scarfTail = this.tailPivot = null;
+    this.capePivot = this.scarfTail = this.tailPivot = null; this.fpHide = [];
     this.hairRest = null; this.hairPivots = [];
     this.disposables.forEach((d) => d.dispose()); this.disposables = [];
   }
@@ -350,15 +352,15 @@ export class SkierModel {
     const hairCol = ch?.hairColor ?? hr.color ?? 0x2a1c12;
 
     const jacket = this.matStd(jk.jacket, 0.68, 0, 0.20, true), accent = this.matStd(jk.accent, 0.55, 0, 0.16, true);
-    const skin = this.matStd(skinCol, 0.58, 0, 0.12), bootM = this.matStd(bt.color, 0.34, 0.08, 0.18), gloveM = this.matStd(gl.color, 0.78, 0, 0.16, true);
+    const skin = this.matStd(skinCol, 0.58, 0, 0.12), bootM = this.matStd(bt.color, 0.52, 0.02, 0.18), gloveM = this.matStd(gl.color, 0.85, 0, 0.16, true); // boot=matte rubber/plastic, glove=fabric
     const tex = skiTexture(col, design); this.disposables.push(tex);
-    const skiTop = warmRim(new THREE.MeshStandardMaterial({ map: tex, roughness: 0.22, metalness: 0.08 }), 0.20); this.disposables.push(skiTop);
+    const skiTop = warmRim(new THREE.MeshPhysicalMaterial({ map: tex, roughness: 0.3, metalness: 0.05, clearcoat: 0.75, clearcoatRoughness: 0.22 }), 0.20); this.disposables.push(skiTop);
     const skiBase = this.matStd(new THREE.Color(col).multiplyScalar(0.7).getHex(), 0.45, 0.1);
     const poleM = this.matStd(0x9aa4b2, 0.32, 0.85);
     const darkM = this.matStd(0x1c1f26, 0.55, 0.1);
 
     const pantsTex = pantsTexture(pt.color, jk.accent); this.disposables.push(pantsTex);
-    const pants = warmRim(new THREE.MeshStandardMaterial({ map: pantsTex, roughness: 0.82, bumpMap: fabricBump(), bumpScale: 0.02 }), 0.17);
+    const pants = warmRim(new THREE.MeshPhysicalMaterial({ map: pantsTex, roughness: 0.86, sheen: 0.45, sheenRoughness: 0.85, bumpMap: fabricBump(), bumpScale: 0.02 }), 0.17);
     this.disposables.push(pants);
     // skis (stance ±0.15 matches thigh x below so boots sit centred on skis)
     const len = ski.len, w = ski.w;
@@ -366,12 +368,23 @@ export class SkierModel {
       const g = new THREE.Group(); g.position.set(sx, 0.03, -0.12);
       const body = this.mesh(new THREE.BoxGeometry(w, 0.035, len), [skiBase, skiBase, skiTop, skiBase, skiBase, skiBase] as any, g);
       body.castShadow = true; body.receiveShadow = true; // boot shadow grounds the contact
-      const tip = this.mesh(new THREE.BoxGeometry(w, 0.03, 0.3), skiTop, g, 0, 0.05, -len / 2 - 0.1); tip.rotation.x = 0.4;
+      const tip = this.mesh(new THREE.BoxGeometry(w, 0.03, 0.3), skiTop, g, 0, 0.045, -len / 2 - 0.05); tip.rotation.x = 0.38;
       const tail = this.mesh(new THREE.BoxGeometry(w, 0.028, 0.16), skiTop, g, 0, 0.028, len / 2 + 0.05); tail.rotation.x = -0.28;
       // binding plate + toe/heel blocks under the boot (boot centre z=-0.06 => local +0.06)
       this.mesh(new THREE.BoxGeometry(w * 0.82, 0.018, 0.42), darkM, g, 0, 0.027, 0.06);
       this.mesh(new THREE.BoxGeometry(0.09, 0.055, 0.09), darkM, g, 0, 0.05, -0.13);
       this.mesh(new THREE.BoxGeometry(0.09, 0.065, 0.08), accent, g, 0, 0.055, 0.24);
+      // steel edges, tip protector cap and binding brake arms (metal = poleM)
+      for (const ex of [-1, 1]) {
+        this.mesh(new THREE.BoxGeometry(0.008, 0.02, len * 0.96), poleM, g, ex * (w / 2 - 0.004), -0.008, 0);
+        const brakeArm = this.mesh(new THREE.BoxGeometry(0.012, 0.01, 0.16), poleM, g, ex * (w / 2 + 0.018), 0.012, 0.16);
+        brakeArm.rotation.y = ex * 0.35;
+      }
+      const tipCap = this.mesh(new THREE.BoxGeometry(w * 1.02, 0.036, 0.07), darkM, g, 0, 0.082, -len / 2 - 0.17);
+      tipCap.rotation.x = 0.4;
+      // binding screws / DIN window detail
+      this.mesh(new THREE.BoxGeometry(0.03, 0.012, 0.05), poleM, g, 0, 0.082, -0.13);
+      this.skiGroups.push(g);
       this.skis.add(g);
     }
     this.rig.add(this.skis);
@@ -385,6 +398,11 @@ export class SkierModel {
       const knee = new THREE.Group(); knee.position.y = -legSeg; thigh.add(knee);
       const kneeBall = this.meshShared(sharedGeo('knee', () => new THREE.SphereGeometry(0.08, 10, 8)), pantsDark, knee, 0, 0, -0.014);
       kneeBall.scale.set(wide, 0.9, 0.95);
+      // articulated knee pad panel + thigh cargo pocket (front of leg)
+      const kneePad = this.mesh(new THREE.BoxGeometry(0.11 * wide, 0.13, 0.025), accent, knee, 0, -0.02, -0.082);
+      kneePad.rotation.x = 0.15;
+      this.mesh(new THREE.BoxGeometry(0.1 * wide, 0.09, 0.02), pantsDark, thigh, 0, -legSeg * 0.42, -0.088);
+      this.mesh(new THREE.BoxGeometry(0.1 * wide, 0.014, 0.012), accent, thigh, 0, -legSeg * 0.42 + 0.045, -0.096);
       this.mesh(cyl(0.076 * wide, 0.064 * wide, legSeg, 10), pants, knee, 0, -legSeg / 2, 0);
       // pants cuff gripping the boot shaft
       this.mesh(cyl(0.072 * wide, 0.078 * wide, 0.1, 10), pantsDark, knee, 0, -legSeg + 0.1 * h, 0);
@@ -402,6 +420,10 @@ export class SkierModel {
         this.mesh(new THREE.BoxGeometry(0.05, 0.036, 0.03), poleM, boot, 0.085, by, by > 0.1 ? 0.02 : -0.05); // metal buckle clasp
       }
       this.mesh(new THREE.BoxGeometry(0.15, 0.05, 0.09), darkM, boot, 0, -0.07, 0.16); // heel block
+      this.mesh(new THREE.BoxGeometry(0.13, 0.035, 0.05), poleM, boot, 0, -0.082, -0.19); // metal toe lug
+      this.mesh(new THREE.BoxGeometry(0.13, 0.035, 0.045), poleM, boot, 0, -0.082, 0.185); // metal heel lug
+      const spoiler = this.mesh(new THREE.BoxGeometry(0.15, 0.12, 0.025), bootM, boot, 0, 0.17, 0.145);
+      spoiler.rotation.x = -0.22; // rear cuff spoiler
       const shinStripe = this.mesh(new THREE.BoxGeometry(0.045, 0.15, 0.012), accent, boot, 0, 0.12, -0.062);
       shinStripe.rotation.x = 0.18;
       const pull = this.mesh(new THREE.TorusGeometry(0.032, 0.009, 4, 10), accent, boot, 0, 0.2, 0.15);
@@ -413,15 +435,35 @@ export class SkierModel {
     const hipsBox = this.mesh(new THREE.BoxGeometry(0.39, 0.21, 0.24), pants, this.hips, 0, 0.04, 0);
     hipsBox.scale.x = bulk;
     const jacketTex = jacketTexture(jk.jacket, jk.accent); this.disposables.push(jacketTex);
-    const jacketM = warmRim(new THREE.MeshStandardMaterial({ map: jacketTex, roughness: 0.66, bumpMap: fabricBump(), bumpScale: 0.02 }), 0.21); this.disposables.push(jacketM);
+    const jacketM = warmRim(new THREE.MeshPhysicalMaterial({ map: jacketTex, roughness: 0.72, sheen: 0.55, sheenRoughness: 0.8, bumpMap: fabricBump(), bumpScale: 0.02 }), 0.21); this.disposables.push(jacketM);
     const torsoM = this.mesh(cyl(0.235, 0.185, 0.5, 14), jacketM, this.torso, 0, 0.3, 0);
     torsoM.scale.set(bulk, 1, 0.72 * bulk);
     torsoM.receiveShadow = true;
     this.mesh(new THREE.BoxGeometry(0.39, 0.08, 0.26), accent, this.torso, 0, 0.12, 0);
-    this.mesh(new THREE.BoxGeometry(0.16, 0.34, 0.01), accent, this.torso, 0, 0.35, -0.158);
+    this.mesh(new THREE.BoxGeometry(0.11, 0.34, 0.01), accent, this.torso, 0, 0.35, -0.158);
+    // chest volume so the jacket reads padded, not a tube
+    const chest = this.meshShared(sharedGeo('chest', () => new THREE.SphereGeometry(0.21, 12, 10)), jacket, this.torso, 0, 0.38, -0.01);
+    chest.scale.set(bulk * 1.02, 0.92, 0.72 * bulk);
+    // modelled zipper: teeth strip, slider + pull tab, storm flap edge
+    this.mesh(new THREE.BoxGeometry(0.022, 0.4, 0.014), darkM, this.torso, 0, 0.34, -0.17);
+    this.mesh(new THREE.BoxGeometry(0.034, 0.045, 0.02), poleM, this.torso, 0, 0.5, -0.172);
+    const pullTab = this.mesh(new THREE.BoxGeometry(0.016, 0.05, 0.008), accent, this.torso, 0, 0.46, -0.18);
+    pullTab.rotation.x = 0.3;
+    for (const sx of [-1, 1]) {
+      // diagonal pocket zips + side panel seam + shoulder panel stripe
+      const pz = this.mesh(new THREE.BoxGeometry(0.11, 0.016, 0.012), darkM, this.torso, sx * 0.13, 0.2, -0.145);
+      pz.rotation.z = sx * 0.5;
+      this.mesh(new THREE.BoxGeometry(0.014, 0.36, 0.012), accent, this.torso, sx * 0.205 * bulk, 0.32, -0.06);
+      const shStripe = this.mesh(new THREE.BoxGeometry(0.13, 0.03, 0.1), accent, this.torso, sx * 0.21 * bulk, 0.535, 0);
+      shStripe.rotation.z = -sx * 0.35;
+    }
+    // hem drawcord
+    const hem = this.mesh(new THREE.TorusGeometry(0.19, 0.014, 6, 16), darkM, this.torso, 0, 0.075, 0);
+    hem.rotation.x = Math.PI / 2; hem.scale.set(bulk, 0.72 * bulk, 1);
     // raised collar + shoulder caps so arms grow out of the jacket, not beside it
     const collar = this.mesh(new THREE.TorusGeometry(0.11, 0.045, 8, 14), jacket, this.torso, 0, 0.555, 0);
     collar.rotation.x = Math.PI / 2 - 0.18; collar.scale.set(bulk, 0.82, 1);
+    this.fpHide.push(collar);
     for (const sx of [-1, 1]) {
       const cap = this.meshShared(sharedGeo('shoulder', () => new THREE.SphereGeometry(0.107, 10, 8)), jacket, this.torso, sx * 0.25 * bulk, 0.5, 0);
       cap.scale.set(1, 0.92, 0.95);
@@ -443,7 +485,7 @@ export class SkierModel {
     this.head.position.set(0, 0.7, 0); this.torso.add(this.head);
     const skull = this.mesh(new THREE.SphereGeometry(0.15, 16, 12), skin, this.head, 0, 0.05, 0);
     skull.scale.set(0.94, 1.04, 0.98); // slightly oval head, less ball-like
-    this.mesh(cyl(0.055, 0.068, 0.12, 10), skin, this.torso, 0, 0.58, 0);
+    this.fpHide.push(this.mesh(cyl(0.055, 0.068, 0.12, 10), skin, this.torso, 0, 0.58, 0)); // neck (hidden in FP)
     this.buildFace(skin, skinCol, eyeCol, faceVar);
     const helmetStyle = hm.style ?? 'classic';
     if (helmetStyle !== 'none') {
@@ -463,7 +505,10 @@ export class SkierModel {
       this.mesh(cyl(0.076, 0.062, 0.3, 10), jacket, sh, 0, -0.15, 0);
       const el = new THREE.Group(); el.position.y = -0.3; sh.add(el);
       this.meshShared(sharedGeo('elbow', () => new THREE.SphereGeometry(0.064, 10, 8)), jacket, el, 0, 0, 0);
+      const elbowPad = this.mesh(new THREE.BoxGeometry(0.09, 0.11, 0.025), accent, el, 0, -0.02, 0.058);
+      elbowPad.rotation.x = -0.2;
       this.mesh(cyl(0.061, 0.052, 0.3, 10), jacket, el, 0, -0.15, 0);
+      this.mesh(cyl(0.06, 0.058, 0.045, 10), accent, el, 0, -0.2, 0); // forearm band
       // glove cuff + mitten with thumb, gripping the pole
       this.mesh(cyl(0.064, 0.068, 0.07, 10), accent, el, 0, -0.27, 0);
       const mitt = this.meshShared(sharedGeo('mitt', () => new THREE.SphereGeometry(0.075, 10, 8)), gloveM, el, 0, -0.35, -0.01);
@@ -478,18 +523,35 @@ export class SkierModel {
         groove.rotation.x = 0.25;
       }
       const pole = new THREE.Group(); pole.position.set(0, -0.35, -0.01); el.add(pole);
-      this.mesh(cyl(0.02, 0.02, 0.16, 8), darkM, pole, 0, 0.02, 0); // grip above/through the mitt
+      this.mesh(cyl(0.021, 0.021, 0.17, 8), darkM, pole, 0, 0.02, 0); // rubber grip through the mitt
+      for (const gy of [0.07, 0.02, -0.03]) this.mesh(new THREE.TorusGeometry(0.022, 0.005, 4, 10), accent, pole, 0, gy, 0).rotation.x = Math.PI / 2; // grip ridges
+      const strapLoop = this.mesh(new THREE.TorusGeometry(0.045, 0.007, 4, 12), darkM, pole, sx * 0.035, 0.1, 0.02);
+      strapLoop.rotation.set(0.4, sx * 0.5, sx * 0.4); // wrist strap loop
       this.mesh(cyl(0.011, 0.009, 1.25, 6), poleM, pole, 0, -0.55, 0);
-      this.mesh(new THREE.TorusGeometry(0.055, 0.009, 4, 10), darkM, pole, 0, -1.08, 0).rotation.x = Math.PI / 2;
+      this.mesh(cyl(0.014, 0.014, 0.09, 8), accent, pole, 0, -0.32, 0); // shaft graphic band
+      this.mesh(new THREE.TorusGeometry(0.058, 0.01, 4, 12), darkM, pole, 0, -1.08, 0).rotation.x = Math.PI / 2; // basket rim
+      this.mesh(cyl(0.05, 0.058, 0.012, 10), darkM, pole, 0, -1.085, 0); // basket disc
       const spike = this.mesh(new THREE.ConeGeometry(0.014, 0.07, 6), poleM, pole, 0, -1.2, 0);
       spike.rotation.x = Math.PI;
       pole.rotation.x = -0.55;
       this.poles.push(pole);
       this.arms.push({ sh, el });
     }
+    this.fpHide.push(this.head);
     this.buildAccessory(backD);
     this.buildAccessory(spD);
-    this.rig.traverse((o) => { if ((o as THREE.Mesh).isMesh) o.castShadow = true; });
+    // Shadow pass cost: only parts big enough to register in a 1024-2048px
+    // shadow map cast. Tiny detail (grip ridges, grooves, straps, buckles,
+    // steel edges) was ~half the racer meshes re-drawn into the shadow map
+    // for no visible shadow; body/limbs/head/skis/poles still cast.
+    this.rig.traverse((o) => {
+      const me = o as THREE.Mesh;
+      if (!me.isMesh) return;
+      const g = me.geometry;
+      if (!g.boundingSphere) g.computeBoundingSphere();
+      const r = (g.boundingSphere?.radius ?? 0) * Math.max(me.scale.x, me.scale.y, me.scale.z);
+      me.castShadow = r >= 0.085;
+    });
   }
 
   /** Face: textured spherical-cap plate + modelled nose, ears, brow ridges. */
@@ -649,6 +711,8 @@ export class SkierModel {
       }
       this.mesh(new THREE.BoxGeometry(0.2, 0.018, 0.02), frame, this.head, 0, 0.128, -0.155); // top vent bar
       this.mesh(new THREE.TorusGeometry(0.163, 0.02, 5, 14), frame, this.head, 0, 0.075, 0).rotation.x = Math.PI / 2;
+      this.mesh(new THREE.BoxGeometry(0.05, 0.03, 0.02), frame, this.head, 0, 0.022, -0.152); // nose bridge notch
+      for (const sx of [-1, 1]) this.mesh(new THREE.BoxGeometry(0.012, 0.045, 0.09), lens, this.head, sx * 0.168, 0.075, 0.02); // strap logo stripe
       return;
     }
     if (this.look.glasses !== 'gs_none') {
@@ -695,7 +759,13 @@ export class SkierModel {
     for (const sx of [-1, 1]) {
       const strap = this.mesh(new THREE.BoxGeometry(0.016, 0.13, 0.03), this.matStd(0x22262f, 0.8), this.head, sx * 0.145, -0.045, -0.02);
       strap.rotation.z = sx * 0.18;
+      const earCover = this.meshShared(sharedGeo('earCover', () => new THREE.SphereGeometry(0.055, 10, 8)), hmM, this.head, sx * 0.152, 0.02, 0.01);
+      earCover.scale.set(0.45, 1, 1.05);
     }
+    this.mesh(new THREE.BoxGeometry(0.07, 0.03, 0.045), this.matStd(0x22262f, 0.8), this.head, 0, -0.115, -0.055); // chin cup
+    this.mesh(new THREE.BoxGeometry(0.05, 0.06, 0.02), this.matStd(0x22262f, 0.6), this.head, 0, 0.1, 0.178); // rear goggle clip
+    const shellStripe = this.mesh(new THREE.BoxGeometry(0.045, 0.014, 0.26), this.matStd(0x22262f, 0.35, 0.1), this.head, 0, 0.238, 0.01);
+    shellStripe.rotation.x = 0.06;
     switch (hm.style) {
       case 'racer': this.mesh(new THREE.BoxGeometry(0.06, 0.04, 0.34), this.mat(0xe83030), this.head, 0, 0.245, 0); break;
       case 'fin': { const f = this.mesh(new THREE.ConeGeometry(0.1, 0.3, 4), hmM, this.head, 0, 0.36, 0.06); f.scale.set(0.25, 1, 1.4); f.rotation.x = 0.3; break; }
@@ -773,8 +843,22 @@ export class SkierModel {
       case 'crash': crouch = 0.6 + Math.sin(p.t * 17) * 0.3; pitch = 0.6; armUp = Math.sin(p.t * 15) * 1.4; armOut = 1.0 + Math.sin(p.t * 19) * 0.5; elbow = 0.8 + Math.sin(p.t * 13) * 0.5; break;
       case 'celebrate': crouch = 0.22 + Math.abs(Math.sin(p.t * 6)) * 0.12; pitch = 0.0; armUp = -2.9; armOut = 0.45 + Math.sin(p.t * 8) * 0.15; elbow = 0.25; break;
       case 'lose': crouch = 0.5; pitch = 0.6; armUp = 0.2; armOut = 0.1; elbow = 0.5; break;
+      case 'lobby': { // garage/menu showcase: breathing, weight shift, pole tap
+        const sway = Math.sin(p.t * 0.9);
+        crouch = 0.16 + Math.sin(p.t * 1.6) * 0.025; pitch = 0.1 + Math.sin(p.t * 1.6) * 0.02;
+        armUp = -0.32 + Math.max(0, Math.sin(p.t * 1.8)) * 0.18; armOut = 0.34; elbow = 0.65;
+        roll = sway * 0.07; break; }
+      case 'carve': { const a = Math.min(1, Math.abs(p.lean)); crouch = 0.42 + 0.3 * a + 0.12 * sp; pitch = 0.38 + 0.3 * sp; armUp = -0.6 - 0.25 * sp; armOut = 0.34 + 0.18 * a; elbow = 1.05 + 0.3 * sp; roll = p.lean * 1.05; break; }
+      case 'deep': { const a = Math.min(1, Math.abs(p.lean)); crouch = 0.62 + 0.28 * a; pitch = 0.5 + 0.25 * sp; armUp = -0.68; armOut = 0.48 + 0.22 * a; elbow = 1.2; roll = p.lean * 1.16; break; }
+      case 'jump': crouch = 0.16; pitch = 0.22; armUp = -1.15; armOut = 0.85; elbow = 0.35; roll = p.lean * 0.4; break; // takeoff extension
+      case 'land': { const sq = clamp(Math.max(p.squash, 0.55), 0, 1.4); crouch = 0.5 + sq * 0.42; pitch = 0.42 + sq * 0.18; armUp = -0.25; armOut = 0.55 + sq * 0.4; elbow = 1.15; roll = p.lean; break; }
+      case 'boost': crouch = 0.98; pitch = 1.12; armUp = 0.8; armOut = 0.08; elbow = 1.85; roll = p.lean * 0.75; break;
+      case 'brake': crouch = 0.58; pitch = 0.14; armUp = -0.15; armOut = 0.88; elbow = 0.45; roll = p.lean * 0.6; break; // upright wedge, arms wide
+      case 'recover': { const w = Math.sin(p.t * 10) * 0.5; crouch = 0.52; pitch = 0.48; armUp = -0.6 + w; armOut = 0.95; elbow = 0.6; roll = p.lean * 0.5 + Math.sin(p.t * 7) * 0.08; break; }
+      case 'victory': crouch = 0.2 + Math.abs(Math.sin(p.t * 6.5)) * 0.16; pitch = -0.06; armUp = -3.05; armOut = 0.5 + Math.sin(p.t * 9) * 0.18; elbow = 0.18; break;
     }
-    const k = p.mode === 'crash' ? 18 : 12;
+    if (p.brake && (p.mode === 'ski' || p.mode === 'carve')) { crouch = Math.max(crouch, 0.58); pitch = Math.min(pitch, 0.18); armOut = Math.max(armOut, 0.85); }
+    const k = p.mode === 'crash' || p.mode === 'recover' ? 18 : p.mode === 'land' || p.mode === 'jump' ? 16 : 12;
     // Asymmetric rates: absorb fast (crouch/pitch rising = landing impact,
     // arms flaring), recover slower — springy, not mushy. Still frame-rate
     // independent exponential damping, no allocations.
@@ -783,45 +867,50 @@ export class SkierModel {
     s.armUp = damp(s.armUp, armUp, k, dt);
     s.armOut = damp(s.armOut, armOut, armOut > s.armOut ? 18 : 9, dt);
     s.elbow = damp(s.elbow, elbow, k, dt); s.roll = damp(s.roll, roll, 10, dt);
-    s.split = damp(s.split, p.mode === 'air' ? (p.boosted ? 0.14 : 0.09) : 0, p.mode === 'air' ? 10 : 14, dt);
+    s.split = damp(s.split, p.mode === 'air' || p.mode === 'jump' ? (p.boosted ? 0.14 : 0.09) : 0, p.mode === 'air' || p.mode === 'jump' ? 10 : 14, dt);
+    s.wedge = damp(s.wedge, p.mode === 'brake' || p.brake ? 0.34 : 0, 9, dt); // snowplough wedge
 
     // legs: symmetric 2-bone with vertical reach H (leg length parameterised by build height)
     const H = this.legLen - s.crouch * 0.34, a = Math.acos(clamp(H / this.legLen, -1, 1));
     this.hips.position.y = 0.2 + H;
+    this.hips.position.x = -s.roll * 0.07; // hips drive inside the carve
     // air scissor: thighs stagger fore/aft, boots leave the bindings, damp back for landing
     this.legs.forEach((l, i) => {
       const sc = (i === 0 ? 1 : -1) * s.split;
       l.thigh.rotation.x = a + sc; l.knee.rotation.x = -2 * a - sc * 0.6; l.boot.rotation.x = a - sc * 0.4;
+      l.thigh.rotation.y = (i === 0 ? 1 : -1) * s.wedge * 0.7;
     });
+    this.skiGroups.forEach((g, i) => { g.rotation.y = (i === 0 ? 1 : -1) * s.wedge; });
     this.torso.rotation.x = -s.pitch;
+    this.torso.rotation.z = s.roll * 0.22; // angulation: shoulders counter the hip lean
     this.torso.rotation.y = -s.roll * 0.16; // counter-rotate into the carve
     // landing squash-and-stretch on the torso only (hips/boots stay grounded)
-    const sq = p.mode === 'ski' || p.mode === 'tuck' ? clamp(p.squash, 0, 1.4) : 0;
+    const sq = p.mode === 'ski' || p.mode === 'tuck' || p.mode === 'carve' || p.mode === 'deep' || p.mode === 'land' || p.mode === 'boost' ? clamp(Math.max(p.squash, p.mode === 'land' ? 0.55 : 0), 0, 1.4) : 0;
     this.torso.scale.set(1 + sq * 0.035, 1 - sq * 0.055, 1 + sq * 0.035);
     this.torso.position.y = p.mode === 'ski' ? Math.sin(p.t * 9) * 0.008 * sp : 0;
     this.head.rotation.x = s.pitch * 0.75 - 0.15;
     this.head.rotation.z = s.roll * 0.28; // counter-roll: gaze stays level in a carve
     // idle head-look (extra to the pitch line above)
-    if (p.mode === 'idle') this.head.rotation.y = Math.sin(p.t * 0.7) * 0.25;
-    else this.head.rotation.y = damp(this.head.rotation.y, 0, 8, dt);
+    if (p.mode === 'idle' || p.mode === 'lobby') this.head.rotation.y = Math.sin(p.t * 0.7) * 0.25;
+    else this.head.rotation.y = damp(this.head.rotation.y, s.roll * 0.38, 8, dt); // look into the turn
     const sg = [-1, 1];
     this.arms.forEach((ar, i) => {
       // carve asymmetry: inside arm lifts/opens, outside arm drives down-back
-      const asym = p.mode === 'ski' || p.mode === 'tuck' ? s.roll : 0;
+      const asym = p.mode === 'ski' || p.mode === 'tuck' || p.mode === 'carve' || p.mode === 'deep' || p.mode === 'boost' ? s.roll * (p.mode === 'deep' ? 1.15 : 1) : 0;
       ar.sh.rotation.x = s.armUp + sg[i] * asym * 0.22;
       ar.sh.rotation.z = sg[i] * (s.armOut + asym * 0.1);
-      ar.el.rotation.x = -s.elbow * (p.mode === 'celebrate' ? 0.3 : 0.8);
+      ar.el.rotation.x = -s.elbow * (p.mode === 'celebrate' || p.mode === 'victory' ? 0.3 : 0.68);
     });
-    const poleBack = p.mode === 'celebrate' ? -0.2 : p.mode === 'tuck' ? -1.0 : p.mode === 'air' ? -0.35 : -0.7 - 0.2 * sp;
+    const poleBack = p.mode === 'celebrate' || p.mode === 'victory' ? -0.2 : p.mode === 'tuck' || p.mode === 'boost' ? -1.05 : p.mode === 'air' || p.mode === 'jump' ? -0.35 : p.mode === 'brake' ? -0.25 : p.mode === 'lobby' || p.mode === 'idle' ? -0.45 : -0.7 - 0.2 * sp;
     s.pole = damp(s.pole, poleBack, 8, dt);
     this.poles.forEach((pl, i) => {
       // alternating pole-plant sway while skiing, added after the damp so it never accumulates
-      const sway = p.mode === 'ski' ? Math.sin(p.t * 9 + i * Math.PI) * 0.07 * sp : 0;
+      const sway = p.mode === 'ski' || p.mode === 'carve' || p.mode === 'deep' ? Math.sin(p.t * 9 + i * Math.PI) * 0.07 * sp : p.mode === 'lobby' ? Math.max(0, Math.sin(p.t * 1.8 + i * Math.PI)) * 0.12 : 0;
       pl.rotation.x = s.pole + sway;
     });
 
     // whole-body orientation
-    this.lean.rotation.z = -s.roll * 0.55;
+    this.lean.rotation.z = -s.roll * (p.mode === 'deep' ? 0.6 : 0.55);
     this.lean.rotation.y = p.spin;
     if (p.mode === 'crash') this.tumbleX += (10 * (1 - p.crashP * 0.75)) * dt;
     else this.tumbleX = damp(this.tumbleX, Math.round(this.tumbleX / (Math.PI * 2)) * Math.PI * 2, 12, dt);
@@ -843,5 +932,30 @@ export class SkierModel {
   }
 
   setVisible(v: boolean) { this.root.visible = v; }
+  /** First-person support: move head/neck/collar to `layer` (2 = hidden from
+   *  the FP camera, still visible to other cameras that enable layer 2, e.g.
+   *  player 2 in split-screen). Torso/arms/gloves/poles/legs/skis stay on
+   *  layer 0 so the player sees their own body naturally. Default layer 0,
+   *  so lobby/garage/preview cameras are unaffected. */
+  setHeadLayer(layer: number) {
+    for (const o of this.fpHide) o.traverse((m) => m.layers.set(layer));
+    // FP body culling: torso/hips/thigh/shin meshes would fill the frame or
+    // clip the near plane (air tuck brought boots+legs into the camera).
+    // Arms/gloves/poles (groups under torso) and boots/skis stay visible.
+    const direct = (g: THREE.Object3D, skip?: THREE.Object3D) => {
+      for (const c of g.children) if ((c as THREE.Mesh).isMesh && c !== skip) c.layers.set(layer);
+    };
+    direct(this.torso); direct(this.hips);
+    for (const l of this.legs) { direct(l.thigh); direct(l.knee, l.boot); }
+  }
+  /** Eye position (head world transform, offset to the eyes) + gaze
+   *  orientation from the lean group (yaw/roll/spin, excluding crash tumble
+   *  and torso pitch so the view stays stable; caller adds look-down). */
+  getEye(pos: THREE.Vector3, quat: THREE.Quaternion) {
+    this.root.updateMatrixWorld(true);
+    pos.set(0, 0.075, -0.18); // just in front of the goggles: ski tips enter the frame
+    this.head.localToWorld(pos);
+    this.lean.getWorldQuaternion(quat);
+  }
   dispose() { this.clear(); }
 }
