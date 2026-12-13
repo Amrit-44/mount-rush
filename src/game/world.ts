@@ -2,7 +2,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
-import { SCULTA_ARCH, SCULTA_CHALET, SCULTA_GONDOLA, SCULTA_LIFT, SCULTA_ROCK } from './scultaModels';
+import { SCULTA_ARCH, SCULTA_BENCHRACK, SCULTA_CHALET, SCULTA_FLAGPOLE, SCULTA_GONDOLA, SCULTA_LAMP, SCULTA_LIFT, SCULTA_ROCK, SCULTA_BARRIER, SCULTA_GATEPANEL, SCULTA_LIFTSTATION, SCULTA_SIGNPOST, SCULTA_SNOWCANNON, SCULTA_TRAILMARKER } from './scultaModels';
 import { EnvDef } from './data';
 import { Coin, DS, SignDef, Track } from './track';
 import { clamp, mulberry32, smoothstep } from './util';
@@ -31,8 +31,8 @@ function snowTexture(): THREE.CanvasTexture {
   const g = c.getContext('2d')!;
   g.fillStyle = '#ffffff'; g.fillRect(0, 0, 256, 256);
   for (let x = 0; x < 256; x++) { // groomed corduroy: soft, near-white (blue lives in shadows, not the piste)
-    const v = 0.965 + 0.035 * Math.abs(Math.sin((x / 256) * Math.PI * 8));
-    g.fillStyle = `rgb(${Math.round(255 * v)},${Math.round(252 * v)},${Math.round(248 * v)})`;
+    const v = 0.90 + 0.10 * Math.abs(Math.sin((x / 256) * Math.PI * 8));
+    g.fillStyle = `rgb(${Math.round(238 * v + 17)},${Math.round(244 * v + 11)},255)`; // cool blue-grey groove shadow
     g.fillRect(x, 0, 1, 256);
   }
   const rnd = mulberry32(1234);
@@ -118,12 +118,13 @@ function sponsorTexture(blue: boolean): THREE.CanvasTexture {
   const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4; return t;
 }
 
-interface Chunk { group: THREE.Group; owned: THREE.BufferGeometry[]; coinMesh?: THREE.InstancedMesh; coins: Coin[]; coinY: number[]; coinIdx: Map<Coin, number> }
+interface Anim { obj: THREE.Object3D; kind: 'flag' | 'gondola' | 'mist' | 'glow'; phase: number; baseY: number; baseRotY: number; dir: number }
+interface Chunk { group: THREE.Group; owned: THREE.BufferGeometry[]; coinMesh?: THREE.InstancedMesh; coins: Coin[]; coinY: number[]; coinIdx: Map<Coin, number>; anim: Anim[] }
 
 export class World {
   scene: THREE.Scene; track: Track; env: EnvDef; q: Quality;
   chunks = new Map<number, Chunk>();
-  pine!: THREE.BufferGeometry; pine1!: THREE.BufferGeometry; pine2!: THREE.BufferGeometry; rock!: THREE.BufferGeometry; bush!: THREE.BufferGeometry; log!: THREE.BufferGeometry;
+  pine!: THREE.BufferGeometry; pine1!: THREE.BufferGeometry; pine2!: THREE.BufferGeometry; pine3!: THREE.BufferGeometry; pine4!: THREE.BufferGeometry; rock!: THREE.BufferGeometry; rock1!: THREE.BufferGeometry; rock2!: THREE.BufferGeometry; bush!: THREE.BufferGeometry; log!: THREE.BufferGeometry;
   chalet!: THREE.BufferGeometry; chaletWin!: THREE.BufferGeometry;
   coinGeo!: THREE.BufferGeometry; poleGeo!: THREE.BufferGeometry;
   matV: THREE.MeshStandardMaterial; matTerrain: THREE.MeshStandardMaterial; matRock: THREE.MeshStandardMaterial;
@@ -134,6 +135,10 @@ export class World {
   sponsorMats: THREE.MeshBasicMaterial[] | null = null;
   scultaArch: THREE.Group | null = null; scultaChalet: THREE.Group | null = null;
   scultaLift: THREE.Group | null = null; scultaGondola: THREE.Group | null = null; scultaRock: THREE.Group | null = null;
+  scultaProps: Record<string, THREE.Group | null> = { signpost: null, lamp: null, snowcannon: null, benchrack: null, flagpole: null, barrier: null, liftstation: null, trailmarker: null, gatepanel: null };
+  glowTex: THREE.CanvasTexture | null = null;
+  private flatCache = new Map<THREE.Group, THREE.Group>();
+  private flatMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.72, metalness: 0.04 });
   sharedGeos: THREE.BufferGeometry[] = []; boostTex: THREE.CanvasTexture; bannerTex: THREE.CanvasTexture[] = [];
   dummy = new THREE.Object3D(); buildQueue: number[] = [];
   signPost = new THREE.CylinderGeometry(0.06, 0.06, 2.6, 5);
@@ -144,7 +149,7 @@ export class World {
     this.scene = scene; this.track = track; this.env = track.env; this.q = q;
     this.snowTex = snowTexture();
     this.matV = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.92, metalness: 0 });
-    this.matTerrain = new THREE.MeshStandardMaterial({ vertexColors: true, map: this.snowTex, bumpMap: this.snowTex, bumpScale: 0.22, roughness: 0.86, metalness: 0 });
+    this.matTerrain = new THREE.MeshStandardMaterial({ vertexColors: true, map: this.snowTex, bumpMap: this.snowTex, bumpScale: 0.4, roughness: 0.78, metalness: 0 });
     this.matRock = new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true, roughness: 0.95, metalness: 0 });
     this.matCoin = new THREE.MeshLambertMaterial({ color: 0xffc400, emissive: 0x7a5600 });
     {
@@ -170,12 +175,22 @@ export class World {
     this.buildProps();
     // Sculta models load async; procedural fallbacks render until ready, then
     // new chunks use the Sculta arch/chalet (existing chunks keep fallback).
+    // Stagger GLB parses (one per ~50ms slot): 14 models decoding in the
+    // same task as race start was a multi-hundred-ms freeze. Procedural
+    // fallbacks cover until each model lands; countdown hides the wait.
     const loader = new GLTFLoader();
-    loader.loadAsync(SCULTA_ARCH).then((g) => { this.scultaArch = g.scene; }).catch(() => { /* fallback stays */ });
-    loader.loadAsync(SCULTA_CHALET).then((g) => { this.scultaChalet = g.scene; }).catch(() => { /* fallback stays */ });
-    loader.loadAsync(SCULTA_LIFT).then((g) => { this.scultaLift = g.scene; }).catch(() => { /* optional decor */ });
-    loader.loadAsync(SCULTA_GONDOLA).then((g) => { this.scultaGondola = g.scene; }).catch(() => { /* optional decor */ });
-    loader.loadAsync(SCULTA_ROCK).then((g) => { this.scultaRock = g.scene; }).catch(() => { /* optional decor */ });
+    let queue = Promise.resolve();
+    const load = (url: string, set: (g: THREE.Group) => void) => {
+      queue = queue.then(() => new Promise<void>((r) => setTimeout(r, 50)));
+      queue.then(() => loader.loadAsync(url)).then((g) => set(g.scene)).catch(() => { /* fallback stays */ });
+    };
+    load(SCULTA_ARCH, (g) => { this.scultaArch = g; });
+    load(SCULTA_CHALET, (g) => { this.scultaChalet = g; });
+    load(SCULTA_LIFT, (g) => { this.scultaLift = g; });
+    load(SCULTA_GONDOLA, (g) => { this.scultaGondola = g; });
+    load(SCULTA_ROCK, (g) => { this.scultaRock = g; });
+    for (const [k, url] of [['signpost', SCULTA_SIGNPOST], ['lamp', SCULTA_LAMP], ['snowcannon', SCULTA_SNOWCANNON], ['benchrack', SCULTA_BENCHRACK], ['flagpole', SCULTA_FLAGPOLE], ['barrier', SCULTA_BARRIER], ['liftstation', SCULTA_LIFTSTATION], ['trailmarker', SCULTA_TRAILMARKER], ['gatepanel', SCULTA_GATEPANEL]] as const)
+      load(url, (g) => { this.scultaProps[k] = g; });
   }
 
   private buildProps() {
@@ -183,11 +198,10 @@ export class World {
     const leaf = new THREE.Color(env.leaf).lerp(new THREE.Color(0x3e8a5a), 0.4).multiplyScalar(1.02), snow = new THREE.Color(0xf7fbff), bark = new THREE.Color(0x5a3d24); // bright snow-dusted pines (target), not near-black
     // pines: 3 procedural variants (tall/narrow, classic, wide) with jittered
     // tier silhouettes + snow-loaded upper tiers. Visual only; collision unchanged.
-    const mkPine = (wK: number, hK: number, seed: number) => {
+    const mkPine = (wK: number, hK: number, seed: number, tiers = 5, snowK = 1, darkK = 1) => {
       const parts: THREE.BufferGeometry[] = [];
       const trunk = new THREE.CylinderGeometry(0.24 * wK, 0.44 * wK, 2.8 * hK, 7); trunk.translate(0, 1.4 * hK, 0);
       parts.push(colorGeo(trunk, (_x, y) => bark.clone().multiplyScalar(0.85 + (y / (2.8 * hK)) * 0.3)));
-      const tiers = 5;
       for (let i = 0; i < tiers; i++) {
         const f = i / (tiers - 1);
         const r = (2.05 - f * 1.45) * wK, h = (3.1 - f * 1.1) * hK, y0 = (2.1 + i * 1.55) * hK;
@@ -203,26 +217,28 @@ export class World {
         c.translate(0, y0 + h / 2, 0); c.computeVertexNormals();
         parts.push(colorGeo(c, (_x, y) => {
           const lf = (y - y0) / h;
-          const base = leaf.clone().multiplyScalar(0.82 + lf * 0.38);
-          return base.lerp(snow, smoothstep(0.12, 0.85, lf) * (0.38 + f * 0.48));
+          const base = leaf.clone().multiplyScalar((0.82 + lf * 0.38) * darkK);
+          return base.lerp(snow, Math.min(1, smoothstep(0.12, 0.85, lf) * (0.38 + f * 0.48) * snowK));
         }));
         // thick snow shelf on each tier (target's white bands)
-        const shelf = new THREE.ConeGeometry(r * 0.82, h * 0.44, 9, 1);
-        shelf.translate(0, y0 + h * 0.72, 0);
+        const shelf = new THREE.ConeGeometry(r * 0.68 * Math.min(1.1, snowK), h * 0.34, 9, 1);
+        shelf.translate(0, y0 + h * 0.78, 0);
         parts.push(colorGeo(shelf, () => snow.clone().multiplyScalar(0.96)));
       }
       const g = mergeGeometries(parts)!; parts.forEach((pp) => pp.dispose());
       return g;
     };
     this.pine = mkPine(1, 1, 11); this.pine1 = mkPine(0.78, 1.22, 47); this.pine2 = mkPine(1.28, 0.85, 83);
+    this.pine3 = mkPine(1.3, 0.74, 129, 4, 1.2, 0.95); // squat, snow-loaded
+    this.pine4 = mkPine(0.6, 1.38, 171, 6, 0.4, 0.78); // tall, sparse, dark (peak/forest edge)
     // rock
-    const mkRock = (detail: number) => {
+    const mkRock = (detail: number, sx = 1, sy = 1, sz = 1, seed = 0) => {
       const ico = new THREE.IcosahedronGeometry(1, detail);
       const p = ico.attributes.position;
       for (let i = 0; i < p.count; i++) {
         const x = p.getX(i), y = p.getY(i), z = p.getZ(i);
-        const n = 0.78 + hash(Math.round(x * 20), Math.round(y * 20) + Math.round(z * 20)) * 0.4;
-        p.setXYZ(i, x * n * 1.1, Math.max(y * n * 0.8, -0.35), z * n);
+        const n = 0.74 + hash(Math.round(x * 20) + seed, Math.round(y * 20) + Math.round(z * 20)) * 0.48;
+        p.setXYZ(i, x * n * 1.1 * sx, Math.max(y * n * 0.8 * sy, -0.35), z * n * sz);
       }
       const ng = ico.index ? ico.toNonIndexed() : ico; ng.computeVertexNormals();
       const rc = new THREE.Color(env.rock), sn = new THREE.Color(0xf4f9ff);
@@ -231,6 +247,8 @@ export class World {
       return ng;
     };
     this.rock = mkRock(1);
+    this.rock1 = mkRock(0, 0.68, 1.85, 0.72, 31); // tall shard / standing stone
+    this.rock2 = mkRock(1, 1.55, 0.42, 1.1, 57); // flat slab
     // bush
     const b = new THREE.IcosahedronGeometry(1, 1);
     b.scale(1, 0.7, 1); b.translate(0, 0.25, 0);
@@ -244,8 +262,8 @@ export class World {
     // coin
     this.coinGeo = new THREE.CylinderGeometry(0.5, 0.5, 0.1, 14); this.coinGeo.rotateX(Math.PI / 2);
     // pole with flag
-    const pole = new THREE.CylinderGeometry(0.05, 0.05, 2.6, 5); pole.translate(0, 1.3, 0);
-    const flag = new THREE.PlaneGeometry(0.9, 0.55); flag.translate(0.45, 2.3, 0);
+    const pole = new THREE.CylinderGeometry(0.05, 0.05, 3.0, 5); pole.translate(0, 1.5, 0);
+    const flag = new THREE.PlaneGeometry(1.2, 0.68); flag.translate(0.6, 2.62, 0);
     const flag2 = flag.clone(); flag2.rotateY(Math.PI);
     this.poleGeo = mergeGeometries([colorGeo(pole, () => new THREE.Color(0xffffff)), colorGeo(flag, () => new THREE.Color(0xffffff)), colorGeo(flag2, () => new THREE.Color(0xffffff))])!;
     // alpine chalet (ref 2 village): timber body, snow roof, balcony, chimney;
@@ -286,7 +304,7 @@ export class World {
       this.chalet = mergeGeometries(parts)!; parts.forEach((p) => p.dispose());
       this.chaletWin = mergeGeometries(wins)!; wins.forEach((p) => p.dispose());
     }
-    this.sharedGeos.push(this.pine, this.pine1, this.pine2, this.rock, this.bush, this.log, this.coinGeo, this.poleGeo, this.chalet, this.chaletWin);
+    this.sharedGeos.push(this.pine, this.pine1, this.pine2, this.pine3, this.pine4, this.rock, this.rock1, this.rock2, this.bush, this.log, this.coinGeo, this.poleGeo, this.chalet, this.chaletWin);
   }
 
   private signMat(s: SignDef) {
@@ -305,8 +323,17 @@ export class World {
     const s0 = ci * CHUNK, s1 = s0 + CHUNK;
     T.ensure(s1 + 20);
     if (s0 > T.maxS) return null;
-    const group = new THREE.Group(); const owned: THREE.BufferGeometry[] = [];
+    const group = new THREE.Group(); const owned: THREE.BufferGeometry[] = []; const anim: Anim[] = [];
     const own = <G extends THREE.BufferGeometry>(g: G) => { owned.push(g); return g; };
+    // Seat wide props on steep side walls (peak especially): use the lowest
+    // terrain under the footprint so the downhill edge grounds instead of
+    // floating, with the uphill side buried into the slope. Visual only.
+    const seatY = (s: number, d: number, r: number) => Math.min(
+      T.terrainH(s, d), T.terrainH(s - r, d), T.terrainH(s + r, d),
+      T.terrainH(s, d - r), T.terrainH(s, d + r));
+    // Lateral steepness: props on near-cliff side walls (peak wallK 1.3) or
+    // beyond the terrain mesh edge (hw+42) read as floating in screenshots.
+    const slopeAt = (s: number, d: number) => Math.abs(T.terrainH(s, d + 2) - T.terrainH(s, d - 2)) / 4;
     const nRows = Math.min(CHUNK / DS, Math.floor((T.maxS - s0) / DS)) + 1;
     const piste = new THREE.Color(env.piste), off = new THREE.Color(env.off), rockC = new THREE.Color(env.rock), edgeBlue = new THREE.Color(0x8ec9ff), bankC = new THREE.Color(0xeef6ff);
 
@@ -337,7 +364,7 @@ export class World {
           tmp.lerp(edgeBlue, smoothstep(0.88, 1.0, Math.abs(t)) * 0.32); // blue only at the very edge
           if (Math.abs(t) > 0.97) tmp.lerp(new THREE.Color(0x2a7bff), 0.38); // painted blue piste edge line
           // soft corduroy baked into vertex colour: gentle grooves, no harsh stripes
-          tmp.multiplyScalar(0.978 + 0.022 * Math.abs(Math.sin((d * Math.PI) / 1.1)));
+          tmp.multiplyScalar(0.958 + 0.042 * Math.abs(Math.sin((d * Math.PI) / 1.1)));
           tmp.multiplyScalar(0.985 + 0.015 * Math.sin(s * 0.35 + d * 0.2));
           if (hn > 0.93) tmp.multiplyScalar(1.04); // sparkle flecks
         } else {
@@ -420,13 +447,17 @@ export class World {
     }
 
     // --- instanced props ---
-    const mats: Record<string, THREE.Matrix4[]> = { pine: [], pine1: [], pine2: [], rock: [], bush: [], log: [], pole: [] };
-    const cols: Record<string, THREE.Color[]> = { pine: [], pine1: [], pine2: [], rock: [], bush: [], log: [], pole: [] };
+    const mats: Record<string, THREE.Matrix4[]> = { pine: [], pine1: [], pine2: [], pine3: [], pine4: [], rock: [], rock1: [], rock2: [], bush: [], log: [], pole: [] };
+    const cols: Record<string, THREE.Color[]> = { pine: [], pine1: [], pine2: [], pine3: [], pine4: [], rock: [], rock1: [], rock2: [], bush: [], log: [], pole: [] };
     const place = (kind: string, x: number, y: number, z: number, rot: number, sx: number, sy: number, sz: number, color: THREE.Color) => {
       const d = this.dummy; d.position.set(x, y, z); d.rotation.set(0, rot, 0); d.scale.set(sx, sy, sz); d.updateMatrix();
       mats[kind].push(d.matrix.clone()); cols[kind].push(color);
     };
     const dmul = this.q.decorMul;
+    const PINES = ['pine', 'pine1', 'pine2', 'pine3', 'pine4'];
+    const pineKind = (h: number) => PINES[Math.min(4, Math.floor(h * (this.env.id === 'peak' ? 5 : 4.2)))]; // sparse dark pine4 mainly on peak
+    const rockKind = (h: number) => (h < 0.55 ? 'rock' : h < 0.8 ? 'rock1' : 'rock2');
+    const treeTint = (v: number, h: number) => new THREE.Color(v * (0.88 + h * 0.18), v, v * (0.9 + (1 - h) * 0.14)); // hue variation
     const i0 = T.obstacles.length ? T.lbObs(s0) : 0;
     for (let i = i0; i < T.obstacles.length; i++) {
       const o = T.obstacles[i];
@@ -434,9 +465,9 @@ export class World {
       const y = T.baseH(o.s, o.d), x = T.wx(o.s, o.d), z = T.wz(o.s, o.d);
       const v = 0.85 + hash(o.s, o.d) * 0.3;
       switch (o.kind) {
-        case 'pine': place(['pine', 'pine1', 'pine2'][Math.floor(hash(o.s * 3.1, o.d * 7.7) * 3)], x, y - 0.1, z, o.rot, o.sc, o.sc, o.sc, new THREE.Color(v, v, v)); break;
-        case 'rock': place('rock', x, y, z, o.rot, o.sc * 1.05, o.sc * 1.2, o.sc * 1.05, new THREE.Color(v, v, v)); break;
-        case 'smallRock': place('rock', x, y, z, o.rot, o.sc * 1.1, o.sc * 1.1, o.sc * 1.1, new THREE.Color(v, v, v)); break;
+        case 'pine': { const h = hash(o.s * 3.1, o.d * 7.7); place(pineKind(h), x, y - 0.1, z, o.rot, o.sc * (0.9 + h * 0.25), o.sc * (0.92 + hash(o.s, o.d * 3) * 0.3), o.sc * (0.9 + h * 0.25), treeTint(v, h)); break; }
+        case 'rock': place(rockKind(hash(o.s * 2.3, o.d * 5.1)), x, y, z, o.rot, o.sc * 1.05, o.sc * 1.2, o.sc * 1.05, new THREE.Color(v, v, v * 1.03)); break;
+        case 'smallRock': place(rockKind(hash(o.s * 4.7, o.d * 2.9)), x, y, z, o.rot, o.sc * 1.1, o.sc * 1.1, o.sc * 1.1, new THREE.Color(v, v, v * 1.03)); break;
         case 'bush': place('bush', x, y - 0.05, z, o.rot, o.sc, o.sc, o.sc, new THREE.Color(v * 0.9, v, v * 0.9)); break;
         case 'log': { const q = T.query(o.s); place('log', x, y - 0.1, z, -q.th + Math.PI / 2 * 0 + Math.PI, o.w, 1, 1, new THREE.Color(1, 1, 1)); break; }
       }
@@ -446,24 +477,34 @@ export class World {
       const o = T.decor[i];
       if (o.s >= s1) break;
       if (rnd() > dmul) continue;
-      const y = T.terrainH(o.s, o.d), x = T.wx(o.s, o.d), z = T.wz(o.s, o.d);
+      const x = T.wx(o.s, o.d), z = T.wz(o.s, o.d);
       const v = 0.88 + o.col * 0.3;
-      // thin decor pines near the piste so the village/mountains read (visual only)
-      if (o.kind === 'pine' && Math.abs(o.d) < T.query(o.s).hw + 15 && hash(o.s * 3.3, o.d * 9.1) < 0.65) continue;
-      if (o.kind === 'pine') place(['pine', 'pine1', 'pine2'][Math.floor(hash(o.s * 1.7, o.d * 5.3) * 3)], x, y - 0.2, z, o.rot, o.sc * 0.88, o.sc * 0.88 * (0.9 + o.col * 0.3), o.sc * 0.88, new THREE.Color(v * 0.95, v, v * 0.95));
-      else if (o.kind === 'rock') place('rock', x, y - 0.2 * o.sc, z, o.rot, o.sc * 1.2, o.sc * (0.8 + o.col * 0.8), o.sc, new THREE.Color(v, v, v * 1.02));
-      else place('bush', x, y - 0.05, z, o.rot, o.sc, o.sc, o.sc, new THREE.Color(v * 0.9, v, v * 0.9));
+      // thin decor pines near the piste so the village/mountains read (visual only;
+      // round 7: crowns were intruding over the piste/frame edges vs target)
+      if (o.kind === 'pine' && Math.abs(o.d) < T.query(o.s).hw + 20 && hash(o.s * 3.3, o.d * 9.1) < 0.93) continue;
+      if (Math.abs(o.d) > T.query(o.s).hw + 40) continue; // beyond terrain mesh edge
+      if (o.kind === 'pine') { if (slopeAt(o.s, o.d) > 1.25) continue; const h = hash(o.s * 1.7, o.d * 5.3); place(pineKind(h), x, seatY(o.s, o.d, 0.9 * o.sc) - 0.25, z, o.rot, o.sc * 0.72 * (0.85 + h * 0.35), o.sc * 0.72 * (0.85 + o.col * 0.45), o.sc * 0.72 * (0.85 + h * 0.35), treeTint(v, h)); }
+      else if (o.kind === 'rock') { if (slopeAt(o.s, o.d) > 1.85) continue; place(rockKind(hash(o.s * 1.3, o.d * 8.7)), x, seatY(o.s, o.d, o.sc) - 0.35 * o.sc, z, o.rot, o.sc * 1.2, o.sc * (0.8 + o.col * 0.8), o.sc, new THREE.Color(v, v, v * 1.02)); }
+      else { if (slopeAt(o.s, o.d) > 1.6) continue; place('bush', x, seatY(o.s, o.d, 0.7 * o.sc) - 0.1, z, o.rot, o.sc, o.sc, o.sc, new THREE.Color(v * 0.9, v, v * 0.9)); }
     }
     // extra forest density + trackside rocks (visual only, well outside piste)
     {
       const frnd = mulberry32(ci * 31337 + 7);
-      const nExtra = Math.round(18 * dmul); // sparser, set back from the piste (target is open)
-      for (let i = 0; i < nExtra; i++) {
-        const s = s0 + frnd() * CHUNK; if (s > T.maxS) continue;
+      // clustered forest with clearings (target is open near piste, groves beyond)
+      const nClusters = Math.round(6 * dmul);
+      for (let ci2 = 0; ci2 < nClusters; ci2++) {
+        const cs = s0 + frnd() * CHUNK; if (cs > T.maxS) continue;
+        if (hash(Math.floor(cs / 55), ci) < 0.42) continue; // clearing band (target vista)
         const side = frnd() < 0.5 ? -1 : 1;
-        const d = side * (T.query(s).hw + 17 + frnd() * 38);
-        const v = 0.85 + frnd() * 0.35, sc = 0.9 + frnd() * 1.1;
-        place(['pine', 'pine1', 'pine2'][Math.floor(frnd() * 3)], T.wx(s, d), T.terrainH(s, d) - 0.25, T.wz(s, d), frnd() * 6.28, sc, sc * (0.95 + frnd() * 0.35), sc, new THREE.Color(v * 0.92, v, v * 0.92));
+        const cd = side * (T.query(cs).hw + 25 + frnd() * 32);
+        const nT = 3 + Math.floor(frnd() * 4);
+        for (let i = 0; i < nT; i++) {
+          const s = cs + (frnd() - 0.5) * 26, d = cd + (frnd() - 0.5) * 18;
+          if (s > T.maxS || Math.abs(d) < T.query(s).hw + 20 || Math.abs(d) > T.query(s).hw + 38) continue; // stay on terrain mesh
+          if (slopeAt(s, d) > 1.25) continue; // no pines glued to cliff walls
+          const v = 0.82 + frnd() * 0.38, sc = 0.7 + frnd() * 0.9, h = frnd();
+          place(pineKind(h), T.wx(s, d), seatY(s, d, 1.1 * sc) - 0.25, T.wz(s, d), frnd() * 6.28, sc * (0.85 + frnd() * 0.35), sc * (0.9 + frnd() * 0.5), sc * (0.85 + frnd() * 0.35), treeTint(v, h));
+        }
       }
       const nRock = Math.round(9 * dmul);
       for (let i = 0; i < nRock; i++) {
@@ -471,7 +512,7 @@ export class World {
         const side = frnd() < 0.5 ? -1 : 1;
         const d = side * (T.query(s).hw + 3.2 + frnd() * 7);
         const v = 0.8 + frnd() * 0.35, sc = 0.8 + frnd() * 1.7;
-        place('rock', T.wx(s, d), T.terrainH(s, d) - 0.15 * sc, T.wz(s, d), frnd() * 6.28, sc * 1.25, sc, sc, new THREE.Color(v, v, v * 1.03));
+        place(rockKind(frnd()), T.wx(s, d), seatY(s, d, sc) - 0.15 * sc, T.wz(s, d), frnd() * 6.28, sc * 1.25, sc * (0.8 + frnd() * 0.6), sc, new THREE.Color(v, v, v * 1.03));
       }
     }
     // poles
@@ -481,17 +522,17 @@ export class World {
         const hw = T.query(s).hw;
         for (const side of [-1, 1]) {
           const d = side * (hw + 0.15);
-          place('pole', T.wx(s, d), T.terrainH(s, d) - 0.05, T.wz(s, d), -T.query(s).th, 1, 1, 1, new THREE.Color(((Math.floor(s / 16) + (side > 0 ? 1 : 0)) % 2) ? 0xff3b30 : 0x2a7bff));
+          place('pole', T.wx(s, d), T.terrainH(s, d) - 0.05, T.wz(s, d), -T.query(s).th, 1, 1, 1, new THREE.Color(Math.floor(s / 16) % 4 === 3 ? 0x2a7bff : 0xe8261c));
         }
       }
     }
-    const geos: Record<string, THREE.BufferGeometry> = { pine: this.pine, pine1: this.pine1, pine2: this.pine2, rock: this.rock, bush: this.bush, log: this.log, pole: this.poleGeo };
+    const geos: Record<string, THREE.BufferGeometry> = { pine: this.pine, pine1: this.pine1, pine2: this.pine2, pine3: this.pine3, pine4: this.pine4, rock: this.rock, rock1: this.rock1, rock2: this.rock2, bush: this.bush, log: this.log, pole: this.poleGeo };
     for (const k of Object.keys(mats)) {
       const n = mats[k].length; if (!n) continue;
-      const im = new THREE.InstancedMesh(geos[k], k === 'rock' ? this.matRock : this.matV, n);
+      const im = new THREE.InstancedMesh(geos[k], k.startsWith('rock') ? this.matRock : this.matV, n);
       for (let i = 0; i < n; i++) { im.setMatrixAt(i, mats[k][i]); im.setColorAt(i, cols[k][i]); }
       im.instanceMatrix.needsUpdate = true; if (im.instanceColor) im.instanceColor.needsUpdate = true;
-      im.castShadow = this.q.shadows && k !== 'pole'; im.receiveShadow = k === 'rock' || k === 'log';
+      im.castShadow = this.q.shadows && k !== 'pole'; im.receiveShadow = k.startsWith('rock') || k === 'log';
       group.add(im);
     }
 
@@ -500,17 +541,20 @@ export class World {
       if (rp.s + rp.len * 1.3 < s0 || rp.s >= s1) continue;
       const rows: number[] = [];
       for (let u = 0; u <= 1.25 + 1e-6; u += 0.8 / rp.len) rows.push(rp.s + u * rp.len);
-      const cs: number[] = [rp.d0 - 0.2, rp.d0 + 1.0];
+      // Narrow painted edge stripes: dedicated columns at the stripe boundary
+      // so vertex-colour interpolation cannot bleed orange across the ramp face
+      // (was 1.3 m bands on ~2 m columns -> solid orange slab in captures).
+      const cs: number[] = [rp.d0 - 0.2, rp.d0 + 0.35, rp.d0 + 1.0];
       const n = Math.max(1, Math.round((rp.d1 - rp.d0 - 2) / 2));
       for (let i = 1; i <= n; i++) cs.push(rp.d0 + 1.0 + ((rp.d1 - rp.d0 - 2) * i) / n);
-      cs.push(rp.d1 + 0.2);
+      cs.push(rp.d1 - 0.35, rp.d1 + 0.2);
       cs.sort((a, b) => a - b);
       const gg = this.gridGeo(rows, cs, (s, d) => T.rampH(s, d) + T.baseH(s, d) + 0.04, (s, d) => {
         const u = (s - rp.s) / rp.len;
-        const edge = Math.abs(d - rp.d0) < 1.3 || Math.abs(d - rp.d1) < 1.3;
-        if (u > 0.9 && u <= 1.0) return new THREE.Color(0xff7a1a);
+        const edge = d < rp.d0 + 0.36 || d > rp.d1 - 0.36;
+        if (u > 1 - 0.8 / rp.len && u <= 1.0) return new THREE.Color(0xff7a1a); // thin lip line only
         if (edge) return new THREE.Color(0xff7a1a);
-        return (Math.floor(u * rp.len / 1.6) % 2) ? new THREE.Color(0xe3f0ff) : new THREE.Color(0xb8d6f5);
+        return (Math.floor(u * rp.len / 1.6) % 2) ? new THREE.Color(0xeaf3ff) : new THREE.Color(0xcfe2f8);
       });
       own(gg); const m = new THREE.Mesh(gg, this.matRamp); m.receiveShadow = true; m.castShadow = true; group.add(m);
     }
@@ -596,21 +640,21 @@ export class World {
     // --- village chalets with lit windows (ref 2), clusters beside track ---
     {
       const winMat = new THREE.MeshBasicMaterial({ color: 0xffc46b });
-      for (let s = Math.ceil(s0 / 145) * 145 + 55; s < s1 && s <= T.maxS; s += 145) {
+      for (let s = Math.ceil(s0 / 120) * 120 + 45; s < s1 && s <= T.maxS; s += 120) {
         const crnd = mulberry32(Math.floor(s) * 17 + 3);
         const side = crnd() < 0.5 ? -1 : 1;
         const nC = 3 + Math.floor(crnd() * 2); // proper village cluster, both sides over the course
         for (let i = 0; i < nC; i++) {
           const ss = s + (crnd() - 0.5) * 52;
-          const d = side * (T.query(ss).hw + 12.5 + crnd() * 14); // closer to the piste, visible like target
+          const d = side * (T.query(ss).hw + 6.5 + crnd() * 3.5); // on the gentler bench beside the piste, not the steep side wall
           const sc = 1.3 + crnd() * 0.75; // bigger presence
           const q = T.query(ss);
           const grp = new THREE.Group();
-          grp.position.set(T.wx(ss, d), T.terrainH(ss, d) - 0.15, T.wz(ss, d));
+          grp.position.set(T.wx(ss, d), seatY(ss, d, 3 * sc) - 0.15, T.wz(ss, d));
           grp.rotation.y = Math.atan2(-q.tx, -q.tz) + (side > 0 ? Math.PI : 0) + (crnd() - 0.5) * 0.5;
           grp.scale.setScalar(sc);
           if (this.scultaChalet) {
-            const m = this.scultaChalet.clone(true);
+            const m = this.flat(this.scultaChalet).clone(true);
             m.traverse((o) => { const mm = o as THREE.Mesh; if (mm.isMesh) { mm.castShadow = this.q.shadows; mm.receiveShadow = true; } });
             grp.add(m);
           } else {
@@ -622,24 +666,32 @@ export class World {
         }
       }
     }
-    // --- Sculta ski lift towers + gondolas + faceted rocks ---
+    // --- Gondola lift line (target right): tower runs on one side, cables,
+    // red cabins travelling + swaying (animated via animateCoins hook) ---
     if (this.scultaLift) {
-      for (let s = Math.ceil(s0 / 260) * 260 + 130; s < s1 && s <= T.maxS; s += 260) {
-        const side = Math.floor(s / 260) % 2 ? 1 : -1;
-        const d = side * (T.query(s).hw + 22);
+      const cableMat = new THREE.MeshBasicMaterial({ color: 0x232a36 });
+      for (let s = Math.ceil(s0 / 150) * 150 + 75; s < s1 && s <= T.maxS; s += 150) {
+        const side = Math.floor(s / 450) % 2 ? 1 : -1; // 3-tower runs, then switches
+        const d = side * (T.query(s).hw + 16);
         const q = T.query(s);
         const grp = new THREE.Group();
         grp.position.set(T.wx(s, d), T.terrainH(s, d) - 0.3, T.wz(s, d));
         grp.rotation.y = Math.atan2(-q.tx, -q.tz);
-        const tower = this.scultaLift.clone(true);
+        const tower = this.flat(this.scultaLift).clone(true);
         tower.traverse((o) => { const mm = o as THREE.Mesh; if (mm.isMesh) mm.castShadow = this.q.shadows; });
         grp.add(tower);
+        for (const gx of [-3.4, 3.4]) { // cables along local z (track direction)
+          const cable = new THREE.Mesh(own(new THREE.CylinderGeometry(0.035, 0.035, 152, 4)), cableMat);
+          cable.rotation.x = Math.PI / 2; cable.position.set(gx, 10.72, 0); grp.add(cable);
+        }
         if (this.scultaGondola) {
-          for (const gx of [-3.4, 3.4]) {
-            const gon = this.scultaGondola.clone(true);
-            gon.position.set(gx, 5.6, 0);
+          for (let gi = 0; gi < 4; gi++) {
+            const gx = gi % 2 ? 3.4 : -3.4;
+            const gon = this.flat(this.scultaGondola).clone(true);
+            gon.position.set(gx, 6.25, -57 + gi * 38);
             gon.traverse((o) => { const mm = o as THREE.Mesh; if (mm.isMesh) mm.castShadow = this.q.shadows; });
             grp.add(gon);
+            anim.push({ obj: gon, kind: 'gondola', phase: gi * 1.7 + s * 0.01, baseY: 6.25, baseRotY: 0, dir: gx > 0 ? 1 : -1 });
           }
         }
         group.add(grp);
@@ -651,14 +703,111 @@ export class World {
         const s = s0 + rrnd() * CHUNK; if (s > T.maxS) continue;
         const side = rrnd() < 0.5 ? -1 : 1;
         const d = side * (T.query(s).hw + 4 + rrnd() * 9);
-        const m = this.scultaRock.clone(true);
+        const m = this.flat(this.scultaRock).clone(true);
         const sc = 0.9 + rrnd() * 1.6;
-        m.position.set(T.wx(s, d), T.terrainH(s, d) - 0.2, T.wz(s, d));
+        m.position.set(T.wx(s, d), seatY(s, d, 1.5 * sc) - 0.2, T.wz(s, d));
         m.rotation.y = rrnd() * 6.28; m.scale.setScalar(sc);
         m.traverse((o) => { const mm = o as THREE.Mesh; if (mm.isMesh) { mm.castShadow = this.q.shadows; mm.receiveShadow = true; } });
         group.add(m);
       }
     }
+    // --- Sculta prop families, deliberately spaced (no clutter, outside
+    // fence => no collision change): signpost/lamp/snow-cannon/bench+rack ---
+    {
+      const kinds = ['signpost', 'lamp', 'snowcannon', 'benchrack'];
+      for (let s = Math.ceil(s0 / 150) * 150 + 20; s < s1 && s <= T.maxS; s += 150) {
+        const idx = Math.floor(s / 150);
+        const kind = kinds[idx % 4];
+        const side = idx % 2 ? 1 : -1;
+        const d = side * (T.query(s).hw + (kind === 'lamp' ? 3.4 : 4.6));
+        const q = T.query(s);
+        const grp = new THREE.Group();
+        grp.position.set(T.wx(s, d), T.terrainH(s, d) - 0.05, T.wz(s, d));
+        // face the piste: lamp arm / cannon barrel / bench front toward track
+        grp.rotation.y = Math.atan2(-q.tx, -q.tz) + (side > 0 ? Math.PI / 2 : -Math.PI / 2) + (kind === 'signpost' ? Math.PI / 2 : 0);
+        const model = this.scultaProps[kind];
+        const m = model ? this.flat(model).clone(true) : this.fallbackProp(kind);
+        m.traverse((o) => { const mm = o as THREE.Mesh; if (mm.isMesh) { mm.castShadow = this.q.shadows; mm.receiveShadow = true; } });
+        if (kind === 'benchrack') m.position.x = -1.0; // centre bench+rack pair
+        grp.add(m);
+        if (kind === 'lamp') {
+          const glow = new THREE.Sprite(new THREE.SpriteMaterial({ map: this.glowTexture(), color: 0xffc46b, transparent: true, opacity: 0.55, depthWrite: false, blending: THREE.AdditiveBlending }));
+          glow.position.set(1.38, 4.35, 0); glow.scale.set(2.6, 2.6, 1); grp.add(glow);
+          anim.push({ obj: glow, kind: 'glow', phase: s * 0.13, baseY: 4.35, baseRotY: 0, dir: 1 });
+        }
+        if (kind === 'snowcannon') {
+          const mist = new THREE.Sprite(new THREE.SpriteMaterial({ map: this.glowTexture(), color: 0xeaf4ff, transparent: true, opacity: 0.34, depthWrite: false }));
+          mist.position.set(0, 2.7, -1.6); mist.scale.set(3.2, 2.0, 1); grp.add(mist);
+          anim.push({ obj: mist, kind: 'mist', phase: s * 0.07, baseY: 2.7, baseRotY: 0, dir: 1 });
+        }
+        group.add(grp);
+      }
+      // red flagpoles (target) every 80 m alternating, waving gently
+      for (let s = Math.ceil(s0 / 80) * 80 + 40; s < s1 && s <= T.maxS; s += 80) {
+        const side = Math.floor(s / 80) % 2 ? 1 : -1;
+        const d = side * (T.query(s).hw + 2.7);
+        const q = T.query(s);
+        const grp = new THREE.Group();
+        grp.position.set(T.wx(s, d), T.terrainH(s, d) - 0.05, T.wz(s, d));
+        const baseRotY = Math.atan2(-q.tx, -q.tz) + (side > 0 ? Math.PI : 0);
+        grp.rotation.y = baseRotY;
+        const model = this.scultaProps.flagpole;
+        const m = model ? this.flat(model).clone(true) : this.fallbackProp('flagpole');
+        m.traverse((o) => { const mm = o as THREE.Mesh; if (mm.isMesh) mm.castShadow = this.q.shadows; });
+        grp.add(m); group.add(grp);
+        anim.push({ obj: grp, kind: 'flag', phase: s * 0.21, baseY: grp.position.y, baseRotY, dir: side });
+      }
+    }
+      // safety barriers on outside of bends + trail markers + gate panels
+      for (let s = Math.ceil(s0 / 210) * 210 + 105; s < s1 && s <= T.maxS; s += 210) {
+        const side = Math.floor(s / 210) % 2 ? 1 : -1;
+        for (const ds of [-4.2, 0, 4.2]) {
+          const ss = s + ds, d = side * (T.query(ss).hw + 2.9), q = T.query(ss);
+          const grp = new THREE.Group();
+          grp.position.set(T.wx(ss, d), T.terrainH(ss, d) - 0.05, T.wz(ss, d));
+          grp.rotation.y = Math.atan2(-q.tx, -q.tz) + Math.PI / 2;
+          const model = this.scultaProps.barrier;
+          const m = model ? this.flat(model).clone(true) : this.fallbackProp('barrier');
+          m.traverse((o) => { const mm = o as THREE.Mesh; if (mm.isMesh) mm.castShadow = this.q.shadows; });
+          grp.add(m); group.add(grp);
+        }
+      }
+      for (let s = Math.ceil(s0 / 100) * 100 + 70; s < s1 && s <= T.maxS; s += 100) {
+        const side = Math.floor(s / 100) % 2 ? -1 : 1;
+        const d = side * (T.query(s).hw + 2.2), q = T.query(s);
+        const grp = new THREE.Group();
+        grp.position.set(T.wx(s, d), T.terrainH(s, d) - 0.05, T.wz(s, d));
+        grp.rotation.y = Math.atan2(-q.tx, -q.tz);
+        const model = this.scultaProps.trailmarker;
+        const m = model ? this.flat(model).clone(true) : this.fallbackProp('trailmarker');
+        m.traverse((o) => { const mm = o as THREE.Mesh; if (mm.isMesh) mm.castShadow = this.q.shadows; });
+        grp.add(m); group.add(grp);
+      }
+      for (let s = 390; s <= T.maxS; s += 420) { // gate panels flanking checkpoint approach
+        if (s < s0 || s >= s1) continue;
+        for (const side of [-1, 1]) {
+          const d = side * (T.query(s).hw + 1.6), q = T.query(s);
+          const grp = new THREE.Group();
+          grp.position.set(T.wx(s, d), T.terrainH(s, d) - 0.05, T.wz(s, d));
+          grp.rotation.y = Math.atan2(-q.tx, -q.tz);
+          const model = this.scultaProps.gatepanel;
+          const m = model ? this.flat(model).clone(true) : this.fallbackProp('gatepanel');
+          m.traverse((o) => { const mm = o as THREE.Mesh; if (mm.isMesh) mm.castShadow = this.q.shadows; });
+          grp.add(m); group.add(grp);
+        }
+      }
+      for (let s = Math.ceil(s0 / 600) * 600 + 300; s < s1 && s <= T.maxS; s += 600) { // lift station hut
+        const side = Math.floor(s / 450) % 2 ? 1 : -1;
+        const d = side * (T.query(s).hw + 21), q = T.query(s);
+        const grp = new THREE.Group();
+        grp.position.set(T.wx(s, d), T.terrainH(s, d) - 0.2, T.wz(s, d));
+        grp.rotation.y = Math.atan2(-q.tx, -q.tz) + (side > 0 ? Math.PI : 0);
+        grp.scale.setScalar(1.25);
+        const model = this.scultaProps.liftstation;
+        const m = model ? this.flat(model).clone(true) : this.fallbackProp('liftstation');
+        m.traverse((o) => { const mm = o as THREE.Mesh; if (mm.isMesh) { mm.castShadow = this.q.shadows; mm.receiveShadow = true; } });
+        grp.add(m); group.add(grp);
+      }
     // --- gates ---
     if (s0 <= 26 && 26 < s1) group.add(this.gate(26, 'START', false));
     for (let s = 420; s <= T.maxS; s += 420) {
@@ -676,7 +825,7 @@ export class World {
       coinMesh.frustumCulled = false; group.add(coinMesh);
     }
     this.scene.add(group);
-    return { group, owned, coinMesh, coins, coinY, coinIdx };
+    return { group, owned, coinMesh, coins, coinY, coinIdx, anim };
   }
 
   private lbDecor(s: number) {
@@ -723,7 +872,7 @@ export class World {
     if (this.scultaArch) {
       // Sculta arch replaces procedural legs/arch (model: 13.2 wide, 11 tall)
       g.children.length = 0;
-      const m = this.scultaArch.clone(true);
+      const m = this.flat(this.scultaArch).clone(true);
       m.scale.set(hw / 6.6, 1, 1);
       m.traverse((o) => { const mm = o as THREE.Mesh; if (mm.isMesh) mm.castShadow = true; });
       g.add(m);
@@ -778,7 +927,105 @@ export class World {
       if (i !== undefined && ch.coinMesh) { this.hideCoin(ch.coinMesh, i); return; }
     }
   }
+  /** Flags wave, gondolas travel/sway, cannon mist + lamp glow pulse.
+   *  Driven from animateCoins (the existing per-frame world hook). */
+  private animateProps(time: number, sNear: number) {
+    const ci = Math.floor(sNear / CHUNK);
+    for (let k = ci - 1; k <= ci + 3; k++) {
+      const ch = this.chunks.get(k); if (!ch) continue;
+      for (const a of ch.anim) {
+        if (a.kind === 'flag') a.obj.rotation.y = a.baseRotY + Math.sin(time * 2.6 + a.phase) * 0.16 + Math.sin(time * 5.1 + a.phase * 2) * 0.05;
+        else if (a.kind === 'gondola') {
+          const span = 152, speed = 4.2 * a.dir;
+          let z = ((a.phase * 37 + time * speed) % span + span) % span - span / 2;
+          a.obj.position.z = z;
+          a.obj.position.y = a.baseY + Math.sin(time * 0.9 + a.phase) * 0.08;
+          a.obj.rotation.x = Math.sin(time * 1.3 + a.phase) * 0.045;
+          a.obj.rotation.z = Math.sin(time * 1.7 + a.phase * 1.3) * 0.03;
+        } else if (a.kind === 'mist') {
+          const p = 0.5 + 0.5 * Math.sin(time * 3.2 + a.phase);
+          a.obj.scale.set(2.8 + p * 1.3, 1.7 + p * 0.8, 1);
+          (a.obj as THREE.Sprite).material.opacity = 0.24 + p * 0.16;
+        } else if (a.kind === 'glow') {
+          const p = 0.5 + 0.5 * Math.sin(time * 7 + a.phase);
+          (a.obj as THREE.Sprite).material.opacity = 0.48 + p * 0.12;
+        }
+      }
+    }
+  }
+  /** Flatten a Sculta template into ONE vertex-coloured merged mesh
+   *  (emissive parts kept separate) so each placed clone is 1-2 draw calls
+   *  instead of 5-14. Cached; geometry shared and registered as shared. */
+  private flat(template: THREE.Group): THREE.Group {
+    const hit = this.flatCache.get(template);
+    if (hit) return hit;
+    template.updateMatrixWorld(true);
+    const parts: THREE.BufferGeometry[] = [];
+    const out = new THREE.Group();
+    template.traverse((o) => {
+      const mesh = o as THREE.Mesh;
+      if (!mesh.isMesh) return;
+      const mat = mesh.material as THREE.MeshStandardMaterial;
+      let g = mesh.geometry.clone();
+      g.applyMatrix4(mesh.matrixWorld);
+      if (g.index) g = g.toNonIndexed();
+      for (const k of Object.keys(g.attributes)) if (k !== 'position' && k !== 'normal') g.deleteAttribute(k);
+      if (!g.attributes.normal) g.computeVertexNormals();
+      const emissive = mat.emissive && (mat.emissive.r + mat.emissive.g + mat.emissive.b) > 0.05;
+      if (emissive) {
+        this.sharedGeos.push(g);
+        out.add(new THREE.Mesh(g, mat));
+        return;
+      }
+      const col = mat.color ?? new THREE.Color(1, 1, 1);
+      const n = g.attributes.position.count;
+      const carr = new Float32Array(n * 3);
+      for (let i = 0; i < n; i++) { carr[i * 3] = col.r; carr[i * 3 + 1] = col.g; carr[i * 3 + 2] = col.b; }
+      g.setAttribute('color', new THREE.BufferAttribute(carr, 3));
+      parts.push(g);
+    });
+    if (parts.length) {
+      const merged = mergeGeometries(parts)!;
+      parts.forEach((p) => p.dispose());
+      this.sharedGeos.push(merged);
+      out.add(new THREE.Mesh(merged, this.flatMat));
+    }
+    this.flatCache.set(template, out);
+    return out;
+  }
+  private glowTexture(): THREE.CanvasTexture {
+    if (this.glowTex) return this.glowTex;
+    const c = document.createElement('canvas'); c.width = c.height = 64;
+    const g = c.getContext('2d')!;
+    const gr = g.createRadialGradient(32, 32, 2, 32, 32, 32);
+    gr.addColorStop(0, 'rgba(255,255,255,1)'); gr.addColorStop(0.4, 'rgba(255,255,255,0.45)'); gr.addColorStop(1, 'rgba(255,255,255,0)');
+    g.fillStyle = gr; g.fillRect(0, 0, 64, 64);
+    this.glowTex = new THREE.CanvasTexture(c);
+    return this.glowTex;
+  }
+  /** Procedural stand-in until the Sculta GLB loads (or if it fails). */
+  private fallbackProp(kind: string): THREE.Group {
+    const g = new THREE.Group();
+    const M = (col: number, rough = 0.7) => new THREE.MeshStandardMaterial({ color: col, roughness: rough });
+    const box = (w: number, h: number, d: number, x: number, y: number, z: number, col: number, rz = 0, rx = 0) => {
+      const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), M(col)); m.position.set(x, y, z); m.rotation.set(rx, 0, rz); g.add(m); return m;
+    };
+    const cyl = (r: number, h: number, x: number, y: number, z: number, col: number, rx = 0, rz = 0) => {
+      const m = new THREE.Mesh(new THREE.CylinderGeometry(r, r, h, 8), M(col)); m.position.set(x, y, z); m.rotation.set(rx, 0, rz); g.add(m); return m;
+    };
+    if (kind === 'signpost') { cyl(0.09, 2.6, 0, 1.3, 0, 0x5c3820); box(1.6, 0.34, 0.09, -0.6, 2.25, 0, 0x1450d8); box(1.45, 0.34, 0.09, 0.55, 1.78, 0, 0xd82424); cyl(0.5, 0.18, 0, 0.09, 0, 0xf2f7ff); }
+    else if (kind === 'lamp') { cyl(0.09, 4.2, 0, 2.1, 0, 0x2a3444); box(1.5, 0.11, 0.11, 0.68, 4.3, 0, 0x2a3444, 0.24); box(0.72, 0.2, 0.34, 1.38, 4.42, 0, 0x1a2028); box(0.6, 0.07, 0.26, 1.38, 4.3, 0, 0xffc46b); }
+    else if (kind === 'snowcannon') { cyl(0.42, 1.5, 0, 1.55, 0.15, 0xd12824, -0.95); box(0.62, 0.62, 0.8, 0, 1.05, 0.42, 0x2e3848); box(0.11, 1.5, 0.11, -0.42, 0.62, 0, 0x404854, 0, 0.3); box(0.11, 1.5, 0.11, 0.42, 0.62, 0, 0x404854, 0, -0.3); }
+    else if (kind === 'benchrack') { box(2.2, 0.09, 0.72, 0, 0.62, 0, 0x7a4c28); box(2.2, 0.6, 0.09, 0, 1.2, 0.42, 0x7a4c28); box(0.12, 0.62, 0.7, -0.95, 0.31, 0, 0x242a34); box(0.12, 0.62, 0.7, 0.95, 0.31, 0, 0x242a34); box(0.13, 1.75, 0.05, 1.85, 0.85, 0.18, 0xd82424, 0, 0.24); box(0.13, 1.7, 0.05, 2.35, 0.83, 0.18, 0x1450e8, 0, 0.24); }
+    else if (kind === 'barrier') { box(3.9, 0.09, 0.07, 0, 1.18, 0, 0xe63329); box(3.9, 0.09, 0.07, 0, 0.72, 0, 0xf25933); box(3.9, 0.09, 0.07, 0, 0.3, 0, 0xe63329); cyl(0.06, 1.25, -1.9, 0.62, 0, 0xd92924); cyl(0.06, 1.25, 1.9, 0.62, 0, 0xd92924); }
+    else if (kind === 'trailmarker') { cyl(0.07, 2.2, 0, 1.1, 0, 0xeb8c14); cyl(0.42, 0.09, 0, 1.95, 0, 0x1452e6, Math.PI / 2); cyl(0.42, 0.26, 0, 0.13, 0, 0xf2f7ff); }
+    else if (kind === 'gatepanel') { cyl(0.055, 2.1, -0.85, 1.05, 0, 0xe02121); cyl(0.055, 2.1, 0.85, 1.05, 0, 0xe02121); box(1.7, 0.72, 0.05, 0, 1.45, 0, 0xe62924); box(1.7, 0.2, 0.07, 0, 1.45, 0, 0xffffff); }
+    else if (kind === 'liftstation') { box(7.5, 0.7, 5.5, 0, 0.35, 0, 0x8c949e); box(4.6, 3, 4.2, -0.9, 2.2, 0.3, 0x6b4526); box(5.8, 0.3, 5, -0.9, 4.1, 0.3, 0xf5faff, 0, 0.18); cyl(1.55, 0.28, 2.35, 3.1, 0, 0x293040); cyl(0.22, 3.4, 2.35, 1.7, 0, 0x4d596e); box(1, 1, 0.14, -2, 2.5, -1.85, 0xffbf4d); }
+    else { cyl(0.055, 3.4, 0, 1.7, 0, 0x664224); const f = box(1.45, 0.8, 0.05, 0.76, 2.85, 0, 0xe01e1e); f.scale.y = 1; cyl(0.45, 0.28, 0, 0.14, 0, 0xf2f7ff); }
+    return g;
+  }
   animateCoins(time: number, sNear: number) {
+    this.animateProps(time, sNear);
     const ci = Math.floor(sNear / CHUNK);
     for (let k = ci; k <= ci + 1; k++) {
       const ch = this.chunks.get(k); if (!ch || !ch.coinMesh) continue;

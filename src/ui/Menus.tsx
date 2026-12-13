@@ -6,7 +6,7 @@ import { Quality, SaveData, resetSave, updateSave, useSave } from '../game/save'
 import { Difficulty, RaceSetup, opponentsFor } from '../game/setup';
 import { Track } from '../game/track';
 import { fmtDist, fmtTime } from '../game/util';
-import { ArtTile, Btn, Coin, Header, Icon, IconName, LodgeBackdrop, Medal, MenuBtn, MountainLogo, Panel, Segmented, Slider, Stars, Toggle, XpBar, sfx } from './common';
+import { ArtTile, Btn, Coin, Header, Icon, IconName, Medal, MenuBtn, MountainLogo, Panel, Segmented, Slider, Stars, Toggle, XpBar, sfx } from './common';
 
 const ENV_ICON: Record<EnvId, IconName> = { forest: 'pine', peak: 'mountain', valley: 'snowflake' };
 const EnvIcon = ({ env, size = 20 }: { env: EnvId; size?: number }) => <Icon name={ENV_ICON[env]} size={size} />;
@@ -105,7 +105,7 @@ export function MainMenu({ go, onQuick }: { go: (s: string) => void; onQuick: ()
   const wear = (id: string) => { sfx('click'); updateSave((d) => { d.equipped.jacket = id; if (!d.charLooks[char.id]) d.charLooks[char.id] = {} as typeof d.equipped; d.charLooks[char.id].jacket = id; }); };
   return (
     <div className="menu-root h-full flex flex-col screen-in overflow-y-auto relative">
-      <LodgeBackdrop />
+      {/* animated 3D resort lobby renders behind (App canvas) */}
       {/* top bar: logo left, coins + gear right (reference) */}
       <div className="menu-top flex justify-between items-start gap-3 p-4 sm:p-6 relative z-10">
         <MountainLogo />
@@ -426,8 +426,9 @@ export function SettingsPanel({ compact = false, onChange }: { compact?: boolean
         <div><div className="text-xs font-bold tracking-widest text-sky-300/80 mb-1">GRAPHICS QUALITY <span className="normal-case font-normal">(applies next race)</span></div>
           <Segmented<Quality> options={[{ id: 'low', label: 'Low' }, { id: 'medium', label: 'Medium' }, { id: 'high', label: 'High' }]} value={s.quality} onChange={(q) => set({ quality: q })} /></div>
         <Slider label="Resolution scale" min={0.5} max={1} step={0.05} value={s.resScale} onChange={(v) => set({ resScale: v })} fmt={(v) => `${Math.round(v * 100)}%`} />
-        <Slider label="Sound effects volume" min={0} max={1} step={0.05} value={s.sfx} onChange={(v) => { set({ sfx: v }); }} fmt={(v) => `${Math.round(v * 100)}%`} />
-        <Slider label="Music volume" min={0} max={1} step={0.05} value={s.music} onChange={(v) => set({ music: v })} fmt={(v) => `${Math.round(v * 100)}%`} />
+        <Slider label="Sound effects volume" min={0} max={1} step={0.05} value={s.sfx} onChange={(v) => { set({ sfx: v }); }} onCommit={() => sfx('equip')} fmt={(v) => `${Math.round(v * 100)}%`} />
+        <Slider label="Music volume" min={0} max={1} step={0.05} value={s.music} onChange={(v) => set({ music: v })} onCommit={() => sfx('buy')} fmt={(v) => `${Math.round(v * 100)}%`} />
+        <div className="text-[11px] text-sky-200/60 -mt-2">Resort ambience in the lobby follows the sound effects volume. Volumes save automatically.</div>
         <Slider label="Camera sensitivity" min={0.4} max={1.6} step={0.1} value={s.camSens} onChange={(v) => set({ camSens: v })} fmt={(v) => `${v.toFixed(1)}×`} />
       </div>
       <div className="space-y-1">
