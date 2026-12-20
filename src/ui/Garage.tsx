@@ -1,12 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { CHARACTERS, Cat, CharacterDef, Item, Look, RARITY_STYLE, characterById, charVisualsOf, itemById, itemsOf, modsText, resolveCharLook } from '../game/data';
-import { PreviewScene, Focus } from '../game/preview';
+import { LobbyScene, LobbyFocus } from '../game/lobbyScene';
 import { itemUnlockMet, syncUnlocks, unlockText } from '../game/progression';
 import { SaveData, updateSave, useSave } from '../game/save';
 import { Btn, Coin, Header, Icon, IconName, Panel, RarityBadge, sfx } from './common';
 
 // Focus presets per category (CONTRACT §10).
-const FOCUS: Record<Cat, Focus> = {
+const FOCUS: Record<Cat, LobbyFocus> = {
   ski: 'skis', skiColor: 'skis', skiDesign: 'skis',
   jacket: 'body', pants: 'body',
   helmet: 'head', headwear: 'head', hair: 'head', goggles: 'head', glasses: 'head', faceAcc: 'head',
@@ -438,7 +438,7 @@ function writeUnequip(d: SaveData, it: Item) {
   d.equipped[it.cat] = fallback;
 }
 
-export function Garage({ preview, onBack }: { preview: PreviewScene | null; onBack: () => void }) {
+export function Garage({ preview, onBack }: { preview: LobbyScene | null; onBack: () => void }) {
   const save = useSave();
   const selectedId = save.characters?.selected ?? 'rookie';
   const [tab, setTab] = useState<TabId>('characters');
@@ -464,11 +464,16 @@ export function Garage({ preview, onBack }: { preview: PreviewScene | null; onBa
   }, [preview]);
   useEffect(() => {
     if (!preview) return;
-    const look = tab === 'characters'
-      ? resolveCharLook(selCharDef, save.charLooks?.[selCharDef.id])
-      : { ...save.equipped, [cat]: sel } as Look;
-    const vis = charVisualsOf(previewCharDef);
-    preview.setLook(look, vis.build, vis.char);
+    // Defer the model rebuild one frame so the click paints instantly;
+    // rapid clicking cancels stale rebuilds instead of queueing them.
+    const raf = requestAnimationFrame(() => {
+      const look = tab === 'characters'
+        ? resolveCharLook(selCharDef, save.charLooks?.[selCharDef.id])
+        : { ...save.equipped, [cat]: sel } as Look;
+      const vis = charVisualsOf(previewCharDef);
+      preview.setLook(look, vis.build, vis.char);
+    });
+    return () => cancelAnimationFrame(raf);
   }, [preview, tab, selCharDef, previewCharDef, save.charLooks, save.equipped, cat, sel]);
   useEffect(() => {
     preview?.setFocus(tab === 'characters' || tab === 'collections' ? 'all' : FOCUS[cat]);
@@ -476,7 +481,7 @@ export function Garage({ preview, onBack }: { preview: PreviewScene | null; onBa
   useEffect(() => { return () => { if (preview) { const vis = charVisualsOf(characterById(selectedId) ?? CHARACTERS[0]); preview.setLook(save.equipped, vis.build, vis.char); } }; /* eslint-disable-next-line */ }, [preview]);
 
   const switchTab = (t: TabId) => {
-    sfx('click');
+    sfx('tab');
     setTab(t);
     if (t === 'characters') { setSelChar(selectedId); return; }
     if (t === 'collections') return;
@@ -548,12 +553,39 @@ export function Garage({ preview, onBack }: { preview: PreviewScene | null; onBa
 
   return (
     <div className="h-full flex flex-col screen-in">
-      <Header title="Store" onBack={onBack} sub="Drag the skier to rotate" right={<div className="glass rounded-xl px-4 py-2"><Coin n={save.coins} className="text-amber-200 text-xl" /></div>} />
+      <Header title="Store" onBack={onBack} sub="Drag to rotate" right={<div className="glass rounded-xl px-4 py-2"><Coin n={save.coins} className="text-amber-200 text-xl" /></div>} />
       <div className="flex-1 min-h-0 flex flex-col lg:flex-row gap-3 px-3 sm:px-6 pb-4">
-        <div className="flex-1 min-h-[22vh] touch-none cursor-grab active:cursor-grabbing"
-          onPointerDown={(e) => { if (preview) preview.dragging = true; lastX.current = e.clientX; (e.target as HTMLElement).setPointerCapture(e.pointerId); }}
+        <div className="relative flex-1 min-h-[22vh] touch-none cursor-grab active:cursor-grabbing outline-none focus-visible:ring-2 focus-visible:ring-sky-300 rounded-2xl"
+          role="application" tabIndex={0}
+          aria-label={`3D showroom: ${previewCharDef.name}. Drag or use arrow keys to rotate, scroll to zoom.`}
+          onPointerDown={(e) => { if (preview) preview.dragging = true; lastX.current = e.clientX; (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId); }}
           onPointerMove={(e) => { if (preview?.dragging && lastX.current !== null) { preview.drag(e.clientX - lastX.current); lastX.current = e.clientX; } }}
-          onPointerUp={() => { if (preview) preview.dragging = false; lastX.current = null; }} onPointerCancel={() => { if (preview) preview.dragging = false; lastX.current = null; }} />
+          onPointerUp={() => { if (preview) preview.dragging = false; lastX.current = null; }} onPointerCancel={() => { if (preview) preview.dragging = false; lastX.current = null; }}
+          onWheel={(e) => preview?.zoom(e.deltaY)}
+          onDoubleClick={() => preview?.resetView()}
+          onKeyDown={(e) => {
+            if (!preview) return;
+            if (e.key === 'ArrowLeft') { preview.drag(-26); e.preventDefault(); }
+            else if (e.key === 'ArrowRight') { preview.drag(26); e.preventDefault(); }
+            else if (e.key === '+' || e.key === '=') preview.zoom(-1);
+            else if (e.key === '-') preview.zoom(1);
+          }}>
+          {/* showroom name plate + controls hint */}
+          <div className="absolute left-2 bottom-2 right-[8.75rem] sm:right-auto pointer-events-none">
+            <div className="glass-panel px-3.5 py-2">
+              <div className="font-display font-black italic uppercase text-xl leading-none">{previewCharDef.name}</div>
+              <div className="text-[11px] text-sky-200/85 mt-0.5">{previewCharDef.title} · drag to rotate · scroll to zoom · double-click to reset</div>
+            </div>
+          </div>
+          <div className="absolute right-2 bottom-2 flex gap-1.5">
+            <button type="button" aria-label="Rotate left" className="glass-pill glass-pill-btn"
+              onPointerDown={(e) => e.stopPropagation()} onClick={() => { sfx('rotate'); preview?.drag(-42); }}><Icon name="chevron-left" size={20} /></button>
+            <button type="button" aria-label="Rotate right" className="glass-pill glass-pill-btn"
+              onPointerDown={(e) => e.stopPropagation()} onClick={() => { sfx('rotate'); preview?.drag(42); }}><Icon name="chevron-right" size={20} /></button>
+            <button type="button" aria-label="Reset view" className="glass-pill glass-pill-btn"
+              onPointerDown={(e) => e.stopPropagation()} onClick={() => preview?.resetView()}><Icon name="restart" size={20} /></button>
+          </div>
+        </div>
         <Panel className="lg:w-[470px] shrink-0 min-h-0 flex flex-col max-h-[62vh] lg:max-h-none">
           <div className="flex gap-1.5 p-3 overflow-x-auto shrink-0 border-b border-sky-300/15">
             {TABS.map((t) => (

@@ -1,0 +1,4 @@
+pole = cyl(r=0.055, h=3.4) | move(0,0,1.7) | mat("polewood", color=(0.4,0.26,0.14), roughness=0.8)
+flag = extrude2d([(0,0),(0,0.85),(1.45,0.42)], z0=0, z1=0.05) | rot(90,0,0) | move(0.04,0.025,2.42) | mat("flagred", color=(0.88,0.12,0.12), roughness=0.55)
+finial = cyl(r=0.11, h=0.14) | move(0,0,3.46) | mat("finial", color=(1.0,0.75,0.2), roughness=0.35)
+mound = cyl(r=0.45, h=0.28) | move(0,0,0.14) | mat("snow", color=(0.95,0.97,1.0), roughness=0.65)

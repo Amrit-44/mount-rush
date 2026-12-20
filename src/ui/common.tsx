@@ -1,4 +1,4 @@
-import { ReactNode } from 'react';
+import { ReactNode, useEffect, useState } from 'react';
 import { audio } from '../game/audio';
 import { RARITY_STYLE, Rarity } from '../game/data';
 
@@ -328,18 +328,20 @@ export function Header({ title, onBack, right, sub }: { title: string; onBack: (
       <Btn variant="ghost" sound="back" onClick={onBack}><Icon name="back" size={18} /> Back</Btn>
       <div className="flex-1 min-w-0">
         <h2 className="font-display font-black italic uppercase text-3xl sm:text-4xl logo-text leading-none truncate">{title}</h2>
-        {sub && <div className="text-xs text-sky-200/70 mt-0.5 truncate">{sub}</div>}
+        {sub && <div className="text-xs font-semibold text-sky-100 mt-0.5 truncate" style={{ textShadow: '0 1px 8px rgba(4,16,42,.95), 0 0 3px rgba(4,16,42,.9)' }}>{sub}</div>}
       </div>
       {right}
     </div>
   );
 }
 
-export function Slider({ label, value, min, max, step, onChange, fmt }: { label: string; value: number; min: number; max: number; step: number; onChange: (v: number) => void; fmt?: (v: number) => string }) {
+export function Slider({ label, value, min, max, step, onChange, fmt, onCommit }: { label: string; value: number; min: number; max: number; step: number; onChange: (v: number) => void; fmt?: (v: number) => string; onCommit?: () => void }) {
   return (
     <label className="block">
       <div className="flex justify-between text-sm font-semibold text-sky-100"><span>{label}</span><span className="text-sky-300">{fmt ? fmt(value) : value}</span></div>
-      <input type="range" min={min} max={max} step={step} value={value} onChange={(e) => onChange(parseFloat(e.target.value))} />
+      <input type="range" min={min} max={max} step={step} value={value} aria-label={label}
+        onChange={(e) => onChange(parseFloat(e.target.value))}
+        onPointerUp={() => onCommit?.()} onKeyUp={() => onCommit?.()} />
     </label>
   );
 }
@@ -408,180 +410,30 @@ export function MountainLogo({ compact = false }: { compact?: boolean }) {
   );
 }
 
-/**
- * Procedural alpine-lodge vista backdrop (Phase 3B): golden-hour sun glow,
- * three faceted blue-grey mountain layers with jagged snow caps and warm
- * sun-side facets, a chalet village with lit windows, tiered snow pines,
- * a flag-lined piste winding to snow-drift foreground, seen through a slim
- * lodge window frame. Pure inline SVG/CSS gradients — no external assets.
- */
-function VistaPine({ x, y, h, tone = 0 }: { x: number; y: number; h: number; tone?: number }) {
-  const w = h * 0.46, dark = ['#0f3d27', '#14532d', '#1a5c38'][tone % 3], lite = ['#1c6b42', '#227a4b', '#2b8a56'][tone % 3];
-  const tier = (top: number, bot: number, half: number) => `M${x} ${y - top} L${x + half} ${y - bot} H${x - half}Z`;
-  return (
-    <g>
-      <rect x={x - h * 0.035} y={y - h * 0.1} width={h * 0.07} height={h * 0.12} rx="2" fill="#4a2c14" />
-      <path d={tier(h, h * 0.58, w * 0.34)} fill={dark} />
-      <path d={tier(h * 0.76, h * 0.34, w * 0.46)} fill={dark} />
-      <path d={tier(h * 0.52, h * 0.06, w * 0.58)} fill={dark} />
-      <path d={`M${x} ${y - h} L${x + w * 0.34} ${y - h * 0.58} H${x}Z M${x} ${y - h * 0.76} L${x + w * 0.46} ${y - h * 0.34} H${x}Z M${x} ${y - h * 0.52} L${x + w * 0.58} ${y - h * 0.06} H${x}Z`} fill={lite} opacity=".55" />
-      {/* snow shelves on each tier */}
-      <path d={`M${x - w * 0.2} ${y - h * 0.72} Q${x} ${y - h * 0.66} ${x + w * 0.22} ${y - h * 0.72} L${x + w * 0.13} ${y - h * 0.8} Q${x} ${y - h * 0.75} ${x - w * 0.12} ${y - h * 0.8}Z`} fill="#ffffff" opacity=".92" />
-      <path d={`M${x - w * 0.3} ${y - h * 0.46} Q${x} ${y - h * 0.4} ${x + w * 0.32} ${y - h * 0.46} L${x + w * 0.2} ${y - h * 0.54} Q${x} ${y - h * 0.49} ${x - w * 0.18} ${y - h * 0.54}Z`} fill="#f4faff" opacity=".9" />
-      <path d={`M${x - w * 0.42} ${y - h * 0.18} Q${x} ${y - h * 0.12} ${x + w * 0.44} ${y - h * 0.18} L${x + w * 0.3} ${y - h * 0.27} Q${x} ${y - h * 0.21} ${x - w * 0.28} ${y - h * 0.27}Z`} fill="#eaf5ff" opacity=".88" />
-      <path d={`M${x} ${y - h} L${x + w * 0.13} ${y - h * 0.84} Q${x} ${y - h * 0.88} ${x - w * 0.13} ${y - h * 0.84}Z`} fill="#ffffff" />
-    </g>
-  );
-}
 
-function VistaChalet({ x, y, s = 1, flip = false }: { x: number; y: number; s?: number; flip?: boolean }) {
-  return (
-    <g transform={`translate(${x} ${y}) scale(${flip ? -s : s} ${s})`}>
-      <ellipse cx="0" cy="3" rx="58" ry="8" fill="#9fc6ee" opacity=".55" />
-      <rect x="-46" y="-46" width="92" height="48" rx="3" fill="#6b4423" />
-      <rect x="-46" y="-46" width="92" height="48" rx="3" fill="url(#lb-wall)" />
-      {[-36, -26, -16, -6].map((yy) => <path key={yy} d={`M-46 ${yy} H46`} stroke="#3c2614" strokeWidth="2.4" opacity=".55" />)}
-      <rect x="24" y="-78" width="11" height="26" fill="#5a4632" />
-      <path d="M29 -82 q-8-10 2-16 q12-7 6-18" fill="none" stroke="#ffffff" strokeWidth="5" strokeLinecap="round" opacity=".5" />
-      {/* roof: timber gable + thick snow cap */}
-      <path d="M-58 -44 L0 -80 L58 -44Z" fill="#4a2c14" />
-      <path d="M0 -80 L58 -44 H0Z" fill="#38200d" />
-      <path d="M-60 -46 L0 -84 L60 -46 L48 -46 L0 -74 L-48 -46Z" fill="#ffffff" />
-      <path d="M0 -84 L60 -46 L48 -46 L0 -74Z" fill="#d9ecff" />
-      {/* lit windows with warm glow */}
-      <circle cx="-24" cy="-24" r="17" fill="#ffbe55" opacity=".35" />
-      <circle cx="22" cy="-24" r="17" fill="#ffbe55" opacity=".35" />
-      <rect x="-34" y="-34" width="20" height="20" rx="2" fill="#ffd98a" stroke="#3c2614" strokeWidth="3" />
-      <rect x="12" y="-34" width="20" height="20" rx="2" fill="#ffcf70" stroke="#3c2614" strokeWidth="3" />
-      <path d="M-24 -34 V-14 M-34 -24 H-14 M22 -34 V-14 M12 -24 H32" stroke="#3c2614" strokeWidth="2.4" />
-      <rect x="-7" y="-30" width="14" height="32" rx="2" fill="#38200d" />
-      <circle cx="3" cy="-15" r="1.8" fill="#ffd98a" />
-      <path d="M-46 2 Q0 -6 46 2 L46 6 L-46 6Z" fill="#ffffff" opacity=".9" />
-    </g>
-  );
+/** Fullscreen toggle with landscape-lock attempt (mobile). Graceful fail:
+ *  iOS Safari has no element fullscreen — button hides itself there. */
+export async function toggleFullscreen() {
+  try {
+    if (document.fullscreenElement) { await document.exitFullscreen(); return; }
+    await document.documentElement.requestFullscreen?.();
+    try { await (screen.orientation as ScreenOrientation & { lock?: (o: string) => Promise<void> })?.lock?.('landscape'); } catch { /* lock unsupported */ }
+  } catch { /* unsupported / denied */ }
 }
-
-/** One faceted peak: shadow facet, sun facet, jagged snow cap. */
-function VistaPeak({ x, base, h, w, shadow, sun, cap = 0.21 }: { x: number; base: number; h: number; w: number; shadow: string; sun: string; cap?: number }) {
-  const top = base - h, cy = base - h * (1 - cap);
-  const capW = w * cap * 0.92;
+export function FullscreenBtn({ className = '' }: { className?: string }) {
+  const [fs, setFs] = useState(!!document.fullscreenElement);
+  const supported = typeof document !== 'undefined' && !!document.documentElement.requestFullscreen;
+  useEffect(() => {
+    const fn = () => setFs(!!document.fullscreenElement);
+    document.addEventListener('fullscreenchange', fn);
+    return () => document.removeEventListener('fullscreenchange', fn);
+  }, []);
+  if (!supported) return null;
   return (
-    <g>
-      <path d={`M${x - w / 2} ${base} L${x} ${top} L${x + w / 2} ${base}Z`} fill={shadow} />
-      <path d={`M${x} ${top} L${x + w / 2} ${base} H${x + w * 0.08} L${x + w * 0.16} ${base - h * 0.42} L${x - w * 0.02} ${base - h * 0.62}Z`} fill={sun} />
-      <path d={`M${x - w * 0.3} ${base} L${x - w * 0.1} ${base - h * 0.5} L${x + w * 0.04} ${base}Z`} fill="#ffffff" opacity=".14" />
-      <path d={`M${x - w * 0.06} ${top + h * 0.16} L${x - w * 0.2} ${base - h * 0.3} L${x - w * 0.1} ${base - h * 0.28} L${x + w * 0.02} ${top + h * 0.2}Z M${x + w * 0.1} ${top + h * 0.2} L${x + w * 0.24} ${base - h * 0.34} L${x + w * 0.3} ${base - h * 0.3} L${x + w * 0.16} ${top + h * 0.18}Z`} fill="#ffffff" opacity=".28" />
-      <path d={`M${x} ${top} L${x - w * 0.18} ${base - h * 0.38} M${x} ${top} L${x + w * 0.2} ${base - h * 0.44}`} stroke="rgba(10,30,60,.35)" strokeWidth="3" fill="none" />
-      <path d={`M${x} ${top} L${x + capW} ${cy} L${x + capW * 0.55} ${cy - h * 0.045} L${x + capW * 0.2} ${cy + h * 0.03} L${x - capW * 0.15} ${cy - h * 0.05} L${x - capW * 0.5} ${cy + h * 0.025} L${x - capW} ${cy}Z`} fill="#ffffff" />
-      <path d={`M${x} ${top} L${x + capW} ${cy} L${x + capW * 0.55} ${cy - h * 0.045} L${x + capW * 0.2} ${cy + h * 0.03} L${x} ${cy - h * 0.02}Z`} fill="#ffe9c4" opacity=".85" />
-    </g>
-  );
-}
-
-export function LodgeBackdrop() {
-  const forest: [number, number, number][] = [
-    [60, 612, 96], [140, 626, 128], [228, 610, 84], [318, 630, 118], [402, 614, 76],
-    [884, 616, 82], [962, 632, 122], [1052, 612, 92], [1140, 628, 132], [1232, 614, 100],
-    [470, 596, 54], [520, 604, 66], [812, 600, 58], [856, 608, 70],
-  ];
-  const sparkles: [number, number][] = [[180, 668], [360, 690], [540, 664], [700, 696], [880, 670], [1040, 692], [1180, 664], [460, 700], [790, 652], [250, 700]];
-  return (
-    <div className="lodge-backdrop" aria-hidden="true">
-      <svg viewBox="0 0 1280 720" preserveAspectRatio="xMidYMid slice" className="absolute inset-0 w-full h-full">
-        <defs>
-          <linearGradient id="lb-sky" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0" stopColor="#1d4486" /><stop offset=".34" stopColor="#5f97d8" /><stop offset=".58" stopColor="#b9d6f2" /><stop offset=".76" stopColor="#f6c98a" /><stop offset="1" stopColor="#ffe3b0" />
-          </linearGradient>
-          <radialGradient id="lb-sun" cx=".5" cy=".5" r=".5">
-            <stop offset="0" stopColor="#fff9e2" /><stop offset=".28" stopColor="#ffe1a0" stopOpacity=".95" /><stop offset=".62" stopColor="#ffb968" stopOpacity=".42" /><stop offset="1" stopColor="#ff9a3d" stopOpacity="0" />
-          </radialGradient>
-          <linearGradient id="lb-snow" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stopColor="#ffffff" /><stop offset=".55" stopColor="#e8f3ff" /><stop offset="1" stopColor="#aecdf2" /></linearGradient>
-          <linearGradient id="lb-wall" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stopColor="#8a5c30" stopOpacity=".55" /><stop offset=".6" stopColor="#000000" stopOpacity="0" /><stop offset="1" stopColor="#1c0f05" stopOpacity=".45" /></linearGradient>
-          <linearGradient id="lb-wood" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stopColor="#5a3a20" /><stop offset=".5" stopColor="#3c2614" /><stop offset="1" stopColor="#241407" /></linearGradient>
-          <linearGradient id="lb-floor" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stopColor="#6b4423" /><stop offset=".4" stopColor="#402712" /><stop offset="1" stopColor="#1c0f05" /></linearGradient>
-          <linearGradient id="lb-piste" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stopColor="#f2f9ff" /><stop offset="1" stopColor="#c4def8" /></linearGradient>
-        </defs>
-        <rect width="1280" height="720" fill="url(#lb-sky)" />
-        {/* sun + glow, upper right of the centre corridor */}
-        <circle cx="905" cy="292" r="300" fill="url(#lb-sun)" />
-        <circle cx="905" cy="292" r="46" fill="#fff6da" />
-        <circle cx="905" cy="292" r="46" fill="none" stroke="#ffe9b8" strokeWidth="10" opacity=".5" />
-        {/* wispy clouds catching the light */}
-        <g opacity=".8">
-          <ellipse cx="300" cy="128" rx="170" ry="13" fill="#ffffff" opacity=".32" /><ellipse cx="360" cy="116" rx="110" ry="10" fill="#ffffff" opacity=".28" />
-          <ellipse cx="420" cy="104" rx="120" ry="10" fill="#ffe9c4" opacity=".4" />
-          <ellipse cx="1020" cy="150" rx="190" ry="12" fill="#ffffff" opacity=".3" /><ellipse cx="960" cy="138" rx="110" ry="9" fill="#ffe9c4" opacity=".35" />
-          <ellipse cx="700" cy="196" rx="140" ry="10" fill="#ffd9a8" opacity=".38" />
-        </g>
-        {/* far range: pale blue-grey, hazed */}
-        <g opacity=".82">
-          <VistaPeak x={90} base={452} h={215} w={340} shadow="#7d9fc6" sun="#a9c4e2" />
-          <VistaPeak x={330} base={462} h={285} w={400} shadow="#7296bf" sun="#9db9da" />
-          <VistaPeak x={590} base={450} h={230} w={360} shadow="#7d9fc6" sun="#aec8e4" />
-          <VistaPeak x={830} base={458} h={300} w={420} shadow="#6d90ba" sun="#b6b3a4" />
-          <VistaPeak x={1090} base={452} h={245} w={380} shadow="#7296bf" sun="#a9a894" />
-          <VistaPeak x={1270} base={462} h={195} w={300} shadow="#7d9fc6" sun="#a9c4e2" />
-        </g>
-        {/* valley cloud sea */}
-        <g fill="#ffffff">
-          <ellipse cx="260" cy="452" rx="280" ry="30" opacity=".5" />
-          <ellipse cx="700" cy="470" rx="330" ry="34" opacity=".55" />
-          <ellipse cx="1120" cy="450" rx="260" ry="28" opacity=".5" />
-          <ellipse cx="520" cy="438" rx="190" ry="20" opacity=".4" />
-        </g>
-        {/* mid range: deeper blue-grey, warm sun facets */}
-        <VistaPeak x={40} base={560} h={240} w={380} shadow="#3d6396" sun="#6f97c2" />
-        <VistaPeak x={300} base={572} h={320} w={440} shadow="#35598a" sun="#7ea3c9" />
-        <VistaPeak x={575} base={558} h={255} w={390} shadow="#3d6396" sun="#8fa5ba" />
-        <VistaPeak x={835} base={570} h={335} w={460} shadow="#2f517f" sun="#b09a7d" />
-        <VistaPeak x={1115} base={560} h={270} w={410} shadow="#35598a" sun="#a38d72" />
-        <VistaPeak x={1310} base={572} h={220} w={340} shadow="#3d6396" sun="#6f97c2" />
-        {/* near forested ridges framing the valley */}
-        <path d="M0 720 L0 520 Q170 470 330 545 Q430 592 470 720Z" fill="#274a73" />
-        <path d="M0 720 L0 520 Q170 470 330 545 Q430 592 470 720Z" fill="#ffffff" opacity=".1" />
-        <path d="M1280 720 L1280 505 Q1110 462 955 540 Q855 590 820 720Z" fill="#22436a" />
-        <path d="M1280 505 Q1110 462 955 540 L1010 560 Q1140 500 1280 540Z" fill="#ffe1b0" opacity=".28" />
-        {/* snowfield + winding piste to the village */}
-        <path d="M0 720 L0 592 Q320 540 640 572 T1280 578 L1280 720Z" fill="url(#lb-snow)" />
-        <path d="M612 566 Q660 610 618 648 Q580 682 640 720 L760 720 Q700 676 742 640 Q782 604 700 566Z" fill="url(#lb-piste)" opacity=".95" />
-        <path d="M640 574 Q680 612 644 646 Q612 678 664 714 M688 574 Q722 606 688 640 Q656 672 712 712" fill="none" stroke="#9fc6ee" strokeWidth="3" opacity=".65" />
-        {/* piste flags + fence */}
-        {[[600, 586], [586, 624], [600, 668], [742, 590], [768, 630], [756, 674]].map(([x, y], i) => (
-          <g key={i}><path d={`M${x} ${y} V${y - 26}`} stroke="#5a4632" strokeWidth="3" /><path d={`M${x} ${y - 26} l20 6-20 7Z`} fill={i % 2 ? '#2b86ee' : '#e83030'} /></g>
-        ))}
-        <path d="M470 640 Q560 622 640 636 M820 632 Q900 620 980 634" fill="none" stroke="#6b4423" strokeWidth="5" strokeLinecap="round" />
-        {[492, 548, 604, 846, 902, 958].map((x, i) => <rect key={x} x={x} y={618 + (i % 3) * 5} width="7" height="30" rx="2" fill="#54341a" />)}
-        {/* chalet village, centre corridor + flanks */}
-        <VistaChalet x={540} y={600} s={0.72} />
-        <VistaChalet x={798} y={596} s={0.66} flip />
-        <VistaChalet x={668} y={578} s={0.5} />
-        <VistaChalet x={438} y={624} s={0.9} />
-        <VistaChalet x={922} y={622} s={0.88} flip />
-        {/* pine forest band + big foreground pines */}
-        {forest.map(([x, y, h], i) => <VistaPine key={x} x={x} y={y} h={h} tone={i} />)}
-        <VistaPine x={26} y={706} h={196} tone={0} />
-        <VistaPine x={1258} y={710} h={212} tone={1} />
-        <VistaPine x={118} y={716} h={132} tone={2} />
-        <VistaPine x={1168} y={718} h={140} tone={0} />
-        {/* foreground drifts, blue shadow + sparkle */}
-        <path d="M0 720 L0 668 Q240 632 520 664 Q820 696 1280 652 L1280 720Z" fill="#ffffff" opacity=".92" />
-        <path d="M0 720 Q300 676 640 700 T1280 690 L1280 720Z" fill="#d9ecff" />
-        <path d="M120 690 Q320 662 520 684 M760 700 Q980 676 1180 692" fill="none" stroke="#aecdf2" strokeWidth="5" strokeLinecap="round" opacity=".7" />
-        {sparkles.map(([x, y], i) => (
-          <path key={i} d={`M${x} ${y - 6} L${x + 2} ${y - 2} L${x + 6} ${y} L${x + 2} ${y + 2} L${x} ${y + 6} L${x - 2} ${y + 2} L${x - 6} ${y} L${x - 2} ${y - 2}Z`} fill="#ffffff" opacity=".9" />
-        ))}
-        {/* slim lodge window frame + floor sheen */}
-        <rect x="0" y="0" width="1280" height="34" fill="url(#lb-wood)" />
-        <rect x="0" y="32" width="1280" height="5" fill="#120a03" opacity=".6" />
-        {[0, 428, 852, 1264].map((x) => <rect key={x} x={x} y="0" width="16" height="720" fill="url(#lb-wood)" opacity=".94" />)}
-        {[3, 431, 855, 1267].map((x) => <rect key={`h${x}`} x={x} y="0" width="3" height="720" fill="#a06a34" opacity=".6" />)}
-        <path d="M0 720 L0 676 L1280 676 L1280 720Z" fill="url(#lb-floor)" opacity=".96" />
-        <path d="M0 676 H1280" stroke="#a06a34" strokeWidth="3" opacity=".85" />
-        {[200, 460, 720, 980].map((x) => <path key={x} d={`M${x} 720 L${x + 110} 676`} stroke="#120a03" strokeWidth="3" opacity=".45" />)}
-        <ellipse cx="905" cy="700" rx="320" ry="20" fill="#ffd98a" opacity=".18" />
-        <rect width="1280" height="720" fill="none" stroke="rgba(20,10,2,.5)" strokeWidth="70" opacity=".3" />
-      </svg>
-      <div className="lodge-scrim" />
-    </div>
+    <button type="button" aria-label={fs ? 'Exit fullscreen' : 'Enter fullscreen'} aria-pressed={fs}
+      className={`glass-pill glass-pill-btn fs-btn ${fs ? 'fs-on' : ''} ${className}`}
+      onClick={() => { sfx('click'); void toggleFullscreen(); }}>
+      <Icon name="fullscreen" size={22} />
+    </button>
   );
 }

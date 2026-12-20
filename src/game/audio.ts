@@ -11,6 +11,9 @@ class AudioEngine {
   ski: { src: AudioBufferSourceNode; filt: BiquadFilterNode; gain: GainNode } | null = null;
   wind: { src: AudioBufferSourceNode; filt: BiquadFilterNode; gain: GainNode } | null = null;
   musicKind: MusicKind | null = null; musicTimer: number | null = null;
+  verbSend: GainNode | null = null;
+  ambienceWanted = false;
+  ambience: { src: AudioBufferSourceNode; filt: BiquadFilterNode; gain: GainNode; lfo: OscillatorNode; lfoG: GainNode; timer: number } | null = null;
   nextTime = 0; step = 0; bpm = 120; root = 0;
   enabledSki = false;
 
@@ -34,6 +37,22 @@ class AudioEngine {
       this.noiseBuf = buf;
       this.ski = this.loop(900, 'bandpass', 1.2);
       this.wind = this.loop(500, 'lowpass', 0.7);
+      // Small generated-impulse reverb send for fanfares/UI chimes (depth
+      // without assets). Wet level is deliberately low.
+      try {
+        const conv = ctx.createConvolver();
+        const irLen = Math.floor(ctx.sampleRate * 1.4);
+        const ir = ctx.createBuffer(2, irLen, ctx.sampleRate);
+        for (let ch = 0; ch < 2; ch++) {
+          const dch = ir.getChannelData(ch);
+          for (let i = 0; i < irLen; i++) dch[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / irLen, 2.6);
+        }
+        conv.buffer = ir;
+        const wet = ctx.createGain(); wet.gain.value = 0.16;
+        this.verbSend = ctx.createGain(); this.verbSend.gain.value = 1;
+        this.verbSend.connect(conv); conv.connect(wet); wet.connect(this.master);
+      } catch { this.verbSend = null; }
+      if (this.ambienceWanted) this.startAmbience();
       if (this.musicKind) { const k = this.musicKind; this.musicKind = null; this.playMusic(k, this.root); }
     } catch { this.ctx = null; }
   }
@@ -71,14 +90,16 @@ class AudioEngine {
   silenceLoops() { this.updateSki(0, false, false, false, false); }
 
   // ----- SFX primitives -----
-  private tone(f0: number, f1: number, dur: number, type: OscillatorType, vol: number, delay = 0, dest?: AudioNode) {
+  private tone(f0: number, f1: number, dur: number, type: OscillatorType, vol: number, delay = 0, dest?: AudioNode, verb = 0) {
     const ctx = this.ctx; if (!ctx) return;
     const t = ctx.currentTime + delay;
     const o = ctx.createOscillator(); o.type = type;
     o.frequency.setValueAtTime(f0, t); o.frequency.exponentialRampToValueAtTime(Math.max(20, f1), t + dur);
     const g = ctx.createGain(); g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(vol, t + 0.01);
     g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
-    o.connect(g); g.connect(dest ?? this.sfxG); o.start(t); o.stop(t + dur + 0.05);
+    o.connect(g); g.connect(dest ?? this.sfxG);
+    if (verb > 0 && this.verbSend) { const vg = ctx.createGain(); vg.gain.value = verb; g.connect(vg); vg.connect(this.verbSend); }
+    o.start(t); o.stop(t + dur + 0.05);
   }
   private noise(dur: number, f0: number, f1: number, type: BiquadFilterType, vol: number, delay = 0, q = 1) {
     const ctx = this.ctx; if (!ctx || !this.noiseBuf) return;
@@ -99,7 +120,7 @@ class AudioEngine {
       case 'hover': this.tone(1300, 1200, 0.025, 'sine', 0.06); break;
       case 'back': this.tone(520, 340, 0.09, 'triangle', 0.22); break;
       case 'deny': this.tone(160, 120, 0.2, 'sawtooth', 0.18); break;
-      case 'buy': [880, 1175, 1568].forEach((f, i) => this.tone(f, f, 0.12, 'sine', 0.22, i * 0.07)); break;
+      case 'buy': [880, 1175, 1568].forEach((f, i) => this.tone(f, f, 0.12, 'sine', 0.22, i * 0.07, undefined, 0.5)); break;
       case 'equip': this.tone(600, 900, 0.1, 'triangle', 0.22); break;
       case 'beep': this.tone(520, 520, 0.16, 'square', 0.18); this.tone(1040, 1040, 0.12, 'sine', 0.08); break;
       case 'go': this.tone(1040, 1040, 0.5, 'square', 0.2); this.tone(1560, 1560, 0.5, 'triangle', 0.15); break;
@@ -115,13 +136,68 @@ class AudioEngine {
       case 'coin': this.tone(1318, 1318, 0.07, 'sine', 0.2); this.tone(1760, 1760, 0.14, 'sine', 0.2, 0.06); break;
       case 'boost': this.noise(0.6, 400, 5000, 'highpass', 0.3); this.tone(180, 700, 0.5, 'sawtooth', 0.14); this.noise(0.55, 500, 3400, 'bandpass', 0.18, 0.03, 1.2); break;
       case 'pad': this.noise(0.45, 600, 6000, 'highpass', 0.3); this.tone(300, 900, 0.4, 'sawtooth', 0.18); this.tone(450, 1350, 0.4, 'triangle', 0.14); break;
-      case 'trick': [988, 1319, 1760, 2093].forEach((f, i) => this.tone(f, f, 0.1, 'sine', 0.18, i * 0.05)); break;
+      case 'trick': [988, 1319, 1760, 2093].forEach((f, i) => this.tone(f, f, 0.1, 'sine', 0.18, i * 0.05, undefined, 0.45)); break;
       case 'recover': this.tone(400, 700, 0.15, 'triangle', 0.15); break;
-      case 'finish': [523, 659, 784, 1047].forEach((f, i) => this.tone(f, f, 0.22, 'square', 0.14, i * 0.1)); break;
-      case 'win': [523, 659, 784, 1047, 784, 1047, 1319].forEach((f, i) => { this.tone(f, f, 0.28, 'square', 0.13, i * 0.13); this.tone(f / 2, f / 2, 0.28, 'triangle', 0.16, i * 0.13); }); break;
-      case 'lose': [440, 392, 349, 294].forEach((f, i) => this.tone(f, f * 0.97, 0.3, 'triangle', 0.2, i * 0.18)); break;
-      case 'levelup': [659, 784, 988, 1319, 1568].forEach((f, i) => this.tone(f, f, 0.16, 'triangle', 0.2, i * 0.08)); break;
+      case 'finish': [523, 659, 784, 1047].forEach((f, i) => this.tone(f, f, 0.22, 'square', 0.14, i * 0.1, undefined, 0.6)); break;
+      case 'win': [523, 659, 784, 1047, 784, 1047, 1319].forEach((f, i) => { this.tone(f, f, 0.28, 'square', 0.13, i * 0.13, undefined, 0.6); this.tone(f / 2, f / 2, 0.28, 'triangle', 0.16, i * 0.13, undefined, 0.4); }); this.noise(0.7, 5000, 9000, 'highpass', 0.07, 0.1); break;
+      case 'lose': [440, 392, 349, 294].forEach((f, i) => this.tone(f, f * 0.97, 0.3, 'triangle', 0.2, i * 0.18, undefined, 0.35)); break;
+      case 'levelup': [659, 784, 988, 1319, 1568].forEach((f, i) => this.tone(f, f, 0.16, 'triangle', 0.2, i * 0.08, undefined, 0.55)); break;
+      // UI / showroom
+      case 'screen': this.noise(0.28, 500, 2600, 'bandpass', 0.1, 0, 1.4); this.tone(420, 760, 0.18, 'sine', 0.05); break;
+      case 'tab': this.tone(980, 1180, 0.05, 'triangle', 0.14); break;
+      case 'rotate': this.noise(0.09, 1400, 700, 'bandpass', 0.06, 0, 2); break;
+      case 'zoom': this.tone(600, 900, 0.08, 'sine', 0.08); break;
+      // Race events available for race wiring (checkpoint / overtake / near miss)
+      case 'checkpoint': this.tone(1047, 1047, 0.12, 'sine', 0.16, 0, undefined, 0.4); this.tone(1568, 1568, 0.16, 'sine', 0.14, 0.08, undefined, 0.4); break;
+      case 'overtake': this.noise(0.3, 700, 3400, 'bandpass', 0.16, 0, 1.6); this.tone(660, 990, 0.16, 'triangle', 0.1, 0.04); break;
+      case 'nearmiss': this.noise(0.22, 900, 4200, 'bandpass', 0.2, 0, 2.2); break;
+      case 'countdown': this.tone(520, 520, 0.16, 'square', 0.18); this.tone(1040, 1040, 0.12, 'sine', 0.08); break;
     }
+  }
+
+  // ----- resort ambience (lobby/garage/menus): soft wind bed with slow
+  // gusts + occasional distant lift bell / bird chirp. Routed through the
+  // SFX bus so the existing persisted SFX volume controls it. -----
+  setAmbience(on: boolean) {
+    this.ambienceWanted = on;
+    if (!this.ctx) return;
+    if (on) this.startAmbience(); else this.stopAmbience();
+  }
+  private startAmbience() {
+    if (!this.ctx || !this.noiseBuf || this.ambience) return;
+    const ctx = this.ctx;
+    const src = ctx.createBufferSource(); src.buffer = this.noiseBuf; src.loop = true;
+    const filt = ctx.createBiquadFilter(); filt.type = 'bandpass'; filt.frequency.value = 420; filt.Q.value = 0.55;
+    const gain = ctx.createGain(); gain.gain.value = 0;
+    gain.gain.setTargetAtTime(0.05, ctx.currentTime, 1.2);
+    const lfo = ctx.createOscillator(); lfo.frequency.value = 0.07;
+    const lfoG = ctx.createGain(); lfoG.gain.value = 0.022;
+    lfo.connect(lfoG); lfoG.connect(gain.gain);
+    const lfo2 = ctx.createOscillator(); lfo2.frequency.value = 0.045;
+    const lfo2G = ctx.createGain(); lfo2G.gain.value = 130;
+    lfo2.connect(lfo2G); lfo2G.connect(filt.frequency);
+    src.connect(filt); filt.connect(gain); gain.connect(this.sfxG);
+    src.start(); lfo.start(); lfo2.start();
+    const timer = window.setInterval(() => {
+      if (!this.ambience || Math.random() > 0.55) return;
+      if (Math.random() < 0.5) {
+        // distant lift bell, two soft strikes through reverb
+        this.tone(1568, 1560, 0.7, 'sine', 0.035, 0, undefined, 0.9);
+        this.tone(2093, 2085, 0.5, 'sine', 0.02, 0.02, undefined, 0.9);
+      } else {
+        // bird chirp: quick pitch blips
+        const f = 2600 + Math.random() * 900;
+        for (let i = 0; i < 3; i++) this.tone(f, f * 1.25, 0.07, 'sine', 0.022, i * 0.11, undefined, 0.5);
+      }
+    }, 5200);
+    this.ambience = { src, filt, gain, lfo, lfoG, timer };
+  }
+  private stopAmbience() {
+    if (!this.ambience || !this.ctx) return;
+    const a = this.ambience; this.ambience = null;
+    clearInterval(a.timer);
+    a.gain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.35);
+    window.setTimeout(() => { try { a.src.stop(); a.lfo.stop(); } catch { /* already stopped */ } }, 1200);
   }
 
   // ----- music sequencer -----
