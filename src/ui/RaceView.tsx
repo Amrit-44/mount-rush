@@ -8,7 +8,7 @@ import { HudState, PlayerHud, Race, RaceConfig } from '../game/race';
 import { useSave } from '../game/save';
 import { RaceSetup } from '../game/setup';
 import { clamp, fmtDist, fmtTime } from '../game/util';
-import { Btn, Coin, Icon, Medal, Panel, sfx } from './common';
+import { Btn, Coin, FullscreenBtn, Icon, Medal, Panel, sfx } from './common';
 import { SettingsPanel } from './Menus';
 
 // ---------------- touch controls ----------------
@@ -23,7 +23,7 @@ function TB({ label, onDown, onUp, size, className = '', style }: { label: React
 }
 function TouchPad({ slot, compact, tint }: { slot: number; compact: boolean; tint?: string }) {
   const t = input.touch[slot];
-  const big = compact ? 62 : 84, mid = compact ? 58 : 72;
+  const big = compact ? 56 : 68, mid = compact ? 52 : 60;
   const st = tint ? { borderColor: tint } : undefined;
   return (
     <>
@@ -569,11 +569,11 @@ export function RaceView({ config, setup, onResult, onContinue, onRetry, onMenu,
           </>
         ) : (
           <>
-            <div className="touch-pad-left absolute bottom-4 left-4 flex gap-3"><TB label={<Icon name="chevron-left" size={38} />} size={92} onDown={() => (input.touch[0].left = true)} onUp={() => (input.touch[0].left = false)} /><TB label={<Icon name="chevron-right" size={38} />} size={92} onDown={() => (input.touch[0].right = true)} onUp={() => (input.touch[0].right = false)} /></div>
-            <div className="touch-pad-right absolute bottom-4 right-4 flex gap-3 items-end">
-              <div className="flex flex-col gap-2"><TB label="BOOST" size={70} style={{ fontSize: 13 }} className="!bg-orange-500/40" onDown={() => (input.touch[0].boost = true)} onUp={() => (input.touch[0].boost = false)} />
-                <TB label="BRAKE" size={64} style={{ fontSize: 12 }} onDown={() => (input.touch[0].brake = true)} onUp={() => (input.touch[0].brake = false)} /></div>
-              <TB label="JUMP" size={104} style={{ fontSize: 20 }} className="!bg-sky-500/40" onDown={() => input.pressJump(0)} onUp={() => undefined} />
+            <div className="touch-pad-left absolute flex gap-2.5"><TB label={<Icon name="chevron-left" size={30} />} size={68} onDown={() => (input.touch[0].left = true)} onUp={() => (input.touch[0].left = false)} /><TB label={<Icon name="chevron-right" size={30} />} size={68} onDown={() => (input.touch[0].right = true)} onUp={() => (input.touch[0].right = false)} /></div>
+            <div className="touch-pad-right absolute flex gap-2.5 items-end">
+              <div className="flex flex-col gap-2"><TB label="BOOST" size={60} style={{ fontSize: 11 }} className="!bg-orange-500/40" onDown={() => (input.touch[0].boost = true)} onUp={() => (input.touch[0].boost = false)} />
+                <TB label="BRAKE" size={56} style={{ fontSize: 10 }} onDown={() => (input.touch[0].brake = true)} onUp={() => (input.touch[0].brake = false)} /></div>
+              <TB label="JUMP" size={76} style={{ fontSize: 16 }} className="!bg-sky-500/40" onDown={() => input.pressJump(0)} onUp={() => undefined} />
             </div>
           </>
         )
@@ -587,6 +587,7 @@ export function RaceView({ config, setup, onResult, onContinue, onRetry, onMenu,
                 <Btn big variant="primary" sound="back" onClick={() => setPause(false)}><Icon name="play" size={24} /> Resume</Btn>
                 <Btn big variant="ghost" onClick={onRetry}><Icon name="restart" size={24} /> Restart</Btn>
                 <Btn big variant="ghost" onClick={() => setShowSettings(true)}><Icon name="gear" size={26} /> Settings</Btn>
+                <div className="flex justify-center"><FullscreenBtn /></div>
                 <Btn big variant="danger" sound="back" onClick={onMenu}><Icon name="home" size={26} /> Return to menu</Btn>
               </div>
             ) : (

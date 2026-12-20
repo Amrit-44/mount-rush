@@ -400,3 +400,27 @@
   floor, not a real-GPU claim; remaining load long task ~3s headless is
   first-render shader compile in SwiftShader. Real-device smoothness is
   Amrit's check; if still slow, next lever is quality default auto-detect.
+
+## Full mobile responsive round (2026-12-20, Amrit mobile playtest)
+- Before audit (scripts/shot-responsive.mjs, measured bounds): phone landscape
+  844x390 centre-50% HUD occupancy 26.7%, boost wrap 240x42 at y=166 dead
+  centre, steer pads 92px, jump 104px. Portrait/tablet before shots saved.
+- Fix: touch pads 68 steer / 76 jump / 60 boost / 56 brake (56/52 versus),
+  semi-transparent corners w/ safe-area insets; boost slim bottom-centre bar
+  (30-34vw landscape, 54vw portrait above pads, 10px cells); speedo 76-84px
+  above steer; compact POS/TIME panels short screens; toasts clear; menus
+  scroll/fit, buttons >=44px, lobby side panel hidden short-landscape.
+- Fullscreen button in lobby top bar + pause menu (toggleFullscreen helper,
+  landscape orientation lock attempt, graceful fail, hides if unsupported;
+  settings toggle already existed).
+- After audit: centre occupancy phone-land 1.4%, portrait 0%, tablet 1.7%;
+  overlaps none (portrait/tablet), offscreen none. Screenshots
+  after2-{phone-land,phone-land2,phone-port,tablet}-{lobby,race}.png visually
+  checked: centre clear, skier/course visible, pads corners.
+- Verify: typecheck PASS, build PASS 1819.60kB gzip 454.77kB, playable==dist
+  md5 ffc87e18b7f575fdd06042cc53c76c99, simtest PASS md5
+  6cd940f6d15b2bb7ecf2d4a57487dba0 (physics lock held). Desktop screenshot
+  capture timed out headless (SwiftShader slowness); desktop CSS unchanged
+  except min-height 44px buttons. No GitHub push (parent handles).
+- Honest: real-device touch/fullscreen feel is Amrit's check; portrait pads
+  now full size after removing old .8 scale (post-audit CSS, same layout).

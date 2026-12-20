@@ -1,4 +1,4 @@
-import { ReactNode } from 'react';
+import { ReactNode, useEffect, useState } from 'react';
 import { audio } from '../game/audio';
 import { RARITY_STYLE, Rarity } from '../game/data';
 
@@ -410,3 +410,30 @@ export function MountainLogo({ compact = false }: { compact?: boolean }) {
   );
 }
 
+
+/** Fullscreen toggle with landscape-lock attempt (mobile). Graceful fail:
+ *  iOS Safari has no element fullscreen — button hides itself there. */
+export async function toggleFullscreen() {
+  try {
+    if (document.fullscreenElement) { await document.exitFullscreen(); return; }
+    await document.documentElement.requestFullscreen?.();
+    try { await (screen.orientation as ScreenOrientation & { lock?: (o: string) => Promise<void> })?.lock?.('landscape'); } catch { /* lock unsupported */ }
+  } catch { /* unsupported / denied */ }
+}
+export function FullscreenBtn({ className = '' }: { className?: string }) {
+  const [fs, setFs] = useState(!!document.fullscreenElement);
+  const supported = typeof document !== 'undefined' && !!document.documentElement.requestFullscreen;
+  useEffect(() => {
+    const fn = () => setFs(!!document.fullscreenElement);
+    document.addEventListener('fullscreenchange', fn);
+    return () => document.removeEventListener('fullscreenchange', fn);
+  }, []);
+  if (!supported) return null;
+  return (
+    <button type="button" aria-label={fs ? 'Exit fullscreen' : 'Enter fullscreen'} aria-pressed={fs}
+      className={`glass-pill glass-pill-btn fs-btn ${fs ? 'fs-on' : ''} ${className}`}
+      onClick={() => { sfx('click'); void toggleFullscreen(); }}>
+      <Icon name="fullscreen" size={22} />
+    </button>
+  );
+}

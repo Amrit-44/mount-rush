@@ -6,7 +6,7 @@ import { Quality, SaveData, resetSave, updateSave, useSave } from '../game/save'
 import { Difficulty, RaceSetup, opponentsFor } from '../game/setup';
 import { Track } from '../game/track';
 import { fmtDist, fmtTime } from '../game/util';
-import { ArtTile, Btn, Coin, Header, Icon, IconName, Medal, MenuBtn, MountainLogo, Panel, Segmented, Slider, Stars, Toggle, XpBar, sfx } from './common';
+import { ArtTile, Btn, Coin, FullscreenBtn, Header, Icon, IconName, Medal, MenuBtn, MountainLogo, Panel, Segmented, Slider, Stars, Toggle, XpBar, sfx } from './common';
 
 const ENV_ICON: Record<EnvId, IconName> = { forest: 'pine', peak: 'mountain', valley: 'snowflake' };
 const EnvIcon = ({ env, size = 20 }: { env: EnvId; size?: number }) => <Icon name={ENV_ICON[env]} size={size} />;
@@ -111,6 +111,7 @@ export function MainMenu({ go, onQuick }: { go: (s: string) => void; onQuick: ()
         <MountainLogo />
         <div className="flex items-center gap-2 shrink-0">
           <div className="glass-pill"><Coin n={save.coins} className="text-amber-200 text-lg" /></div>
+          <FullscreenBtn />
           <button className="glass-pill glass-pill-btn" onClick={() => { sfx('click'); go('settings'); }} aria-label="Settings"><Icon name="gear" size={24} /></button>
         </div>
       </div>
